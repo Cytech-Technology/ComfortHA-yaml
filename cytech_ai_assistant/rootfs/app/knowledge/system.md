@@ -50,7 +50,9 @@ need an administrator account.
    Never install it while a storage-card warning is showing; the system warns
    on screen and by email when this applies.
 2. **Cytech configuration** — Config Files → Check for Update. Small and safe,
-   including while other warnings are showing. Update Now installs it.
+   including while other warnings are showing. Update Now installs it. Each
+   version's release note is published in the repository's `manifest.json` and
+   shown on the update screen; the assistant can read it.
 3. **Cytech AI Assistant app** — Settings → Apps → Cytech AI Assistant →
    Update. When a newer version is offered, a notification says so; app updates
    are never installed silently.

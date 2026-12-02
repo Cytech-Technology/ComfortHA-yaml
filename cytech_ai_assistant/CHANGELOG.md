@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.4
+
+- The assistant can now answer questions about what changed in a Cytech
+  configuration version. It reads the release note the update screen shows
+  (the changelog published in the repository's `manifest.json`) and keeps only
+  the version asked about. Only the owner-facing version, warnings and
+  changelog are returned; the manifest's operator notes and file list are not.
+
 ## 0.1.3
 
 - A conversation saved before an App update could be refused by the AI

@@ -102,12 +102,15 @@ which a new conversation starts automatically.
   the log-file endpoint is unavailable. There is no code path that writes, calls
   a service, or controls a device.
 - **Public documentation lookup:** for some general questions, the assistant may
-  fetch one of four audited public documents from `raw.githubusercontent.com`
-  (the Cytech-Technology/ComfortHA-yaml repository). The request is a fixed GET
-  for a named document, matched to your configuration version; the URL carries
-  only the document name and that version — no Home Assistant data, chat text,
-  or token. As with any web request, GitHub can see this device's IP address.
-  No local file is read for this lookup, and nothing is uploaded.
+  fetch an audited public Cytech document from `raw.githubusercontent.com` (the
+  Cytech-Technology/ComfortHA-yaml repository): the owner guide, this App's
+  documentation, or the configuration release notes (the same changelog the
+  update screen shows). The request is a fixed GET for a named document,
+  normally matched to your configuration version; the release notes are always
+  the latest published copy. The URL carries only the document name and that
+  version — no Home Assistant data, chat text, or token. As with any web
+  request, GitHub can see this device's IP address. No local file is read for
+  this lookup, and nothing is uploaded.
 - **No chat storage on Cytech servers:** the `ai.cytech.biz` relay stores a hash
   of the installation token and monthly token counts. It does not store prompts,
   answers, entity data, or IP addresses.

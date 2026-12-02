@@ -347,6 +347,79 @@ def test_read_docs_rejects_unlisted_paths(path):
         tools.read_cytech_docs(path)
 
 
+CONFIG_MANIFEST = json.dumps(
+    {
+        "version": "61",
+        "git_tag": "61",
+        "changelog": (
+            "New in v61: the Control page appears after the app update. "
+            "This update includes everything from v60, listed here in full: "
+            "New in v60: a re-release with no change to how it works. "
+            "This update includes everything from v59, listed here in full: "
+            "New in v59: the Control page."
+        ),
+        "details": "OPERATOR-ONLY first_boot.sh relay notes",
+        "warnings": [],
+        "files": ["first_boot.sh", "manifest.json"],
+    }
+).encode()
+
+
+def test_read_config_changelog_exposes_only_release_notes(monkeypatch):
+    http = bind_docs(monkeypatch, [FakeResponse(body=CONFIG_MANIFEST)])
+
+    out = tools.read_cytech_docs("CONFIG_CHANGELOG")
+
+    assert http.calls[0][0] == (
+        "https://raw.githubusercontent.com/Cytech-Technology/"
+        "ComfortHA-yaml/main/manifest.json"
+    )
+    assert "Configuration release notes for version 61" in out
+    assert "New in v61" in out
+    assert "New in v59" in out
+    assert "OPERATOR-ONLY" not in out
+    assert "first_boot.sh" not in out
+    assert "at ref main" in out
+
+
+def test_read_config_changelog_filters_one_version(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=CONFIG_MANIFEST)])
+
+    out = tools.read_cytech_docs("CONFIG_CHANGELOG", contains="v60")
+
+    assert "New in v60" in out
+    assert "New in v61" not in out
+    assert "New in v59" not in out
+    assert "from v59" in out
+
+
+def test_read_config_changelog_accepts_a_version_in_a_phrase(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=CONFIG_MANIFEST)])
+
+    out = tools.read_cytech_docs(
+        "CONFIG_CHANGELOG", contains="what changed in v59"
+    )
+
+    assert "New in v59" in out
+    assert "New in v61" not in out
+
+
+def test_read_config_changelog_unknown_version_lists_versions(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=CONFIG_MANIFEST)])
+
+    out = tools.read_cytech_docs("CONFIG_CHANGELOG", contains="v99")
+
+    assert "No part of the configuration release notes matched" in out
+    assert "Versions available: v61, v60, v59" in out
+
+
+def test_read_config_changelog_rejects_bad_json(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=b"<html>not json</html>")])
+
+    with pytest.raises(ToolError, match="could not be read"):
+        tools.read_cytech_docs("CONFIG_CHANGELOG")
+
+
 def test_read_docs_tag_404_falls_back_to_main(monkeypatch):
     http = bind_docs(
         monkeypatch, [FakeResponse(status=404), FakeResponse(body=DOC)]
