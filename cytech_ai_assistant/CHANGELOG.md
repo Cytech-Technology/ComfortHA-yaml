@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.2
+
+- "How can I help?" examples now include designing a dashboard, adding a
+  Z-Wave/Zigbee integration, and getting Remote Support from Cytech; the
+  disarmed-versus-Trouble example was removed.
+- The allowance line under the input shows daily usage as well as monthly.
+- The panel header shows the installed app version, read from the Supervisor.
+- A daily-quota error names the daily allowance and resets at midnight UTC,
+  instead of being reported as a monthly allowance error.
+- The knowledge base now explains mapping Zigbee/Z-Wave door, window and motion
+  sensors to Comfort virtual inputs (configured as virtual in Comfigurator).
+- The built-in knowledge now covers the current sidebar pages, Config Files
+  controls, the three update flows, and enabling or disabling the assistant.
+- New read-only documentation lookup: for a general question the assistant can
+  read one of four audited public Cytech documents (the owner guide, this App's
+  docs, README or changelog), matched to the installed configuration version.
+  The fetch is a fixed GET to `raw.githubusercontent.com` and sends no Home
+  Assistant data, chat text, or token.
+
 ## 0.1.1
 
 - Read recent Home Assistant warnings and errors on Home Assistant OS again:

@@ -1,4 +1,7 @@
+import json
+
 import pytest
+import requests
 from anthropic.lib.tools import ToolError
 
 import tools
@@ -243,3 +246,266 @@ def test_missing_ha_client():
     tools.begin_turn(None, None)
     with pytest.raises(ToolError, match="not configured"):
         tools.list_entities()
+
+
+# ---- read_cytech_docs ------------------------------------------------------
+
+DOC = (
+    b"# Guide\n\nintro text\n\n"
+    b"## Battery\n\nbattery words here\n\n"
+    b"## Network\n\nnetwork words here\n"
+)
+
+
+class FakeResponse:
+    def __init__(
+        self,
+        status=200,
+        body=b"",
+        content_type="text/plain; charset=utf-8",
+        chunks=None,
+    ):
+        self.status_code = status
+        self.headers = {"Content-Type": content_type}
+        self._chunks = chunks if chunks is not None else [body]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def iter_content(self, size):
+        yield from self._chunks
+
+
+class FakeHTTP:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def __call__(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+def version_states(version):
+    return STATES + [
+        {
+            "entity_id": "sensor.cytech_version",
+            "state": version,
+            "attributes": {"friendly_name": "Cytech Version"},
+        }
+    ]
+
+
+def bind_docs(monkeypatch, responses, version="61", notify=None):
+    http = FakeHTTP(responses)
+    monkeypatch.setattr(tools.requests, "get", http)
+    tools.begin_turn(FakeHA(states=version_states(version)), notify)
+    return http
+
+
+def test_read_docs_pins_installed_version(monkeypatch):
+    http = bind_docs(monkeypatch, [FakeResponse(body=DOC)])
+    out = tools.read_cytech_docs("SUPPORT.md")
+
+    assert http.calls[0][0] == (
+        "https://raw.githubusercontent.com/Cytech-Technology/"
+        "ComfortHA-yaml/61/SUPPORT.md"
+    )
+    assert "at ref 61" in out
+    assert "battery words here" in out
+
+    url, options = http.calls[0]
+    assert options == {
+        "headers": {"Accept": "text/plain"},
+        "allow_redirects": False,
+        "timeout": tools._DOC_TIMEOUT,
+        "stream": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "first_boot.sh",
+        "manifest.json",
+        "packages/cytech.yaml",
+        "dashboards/welcome.yaml",
+        "../SUPPORT.md",
+        "/SUPPORT.md",
+        "SUPPORT.md?raw=1",
+    ],
+)
+def test_read_docs_rejects_unlisted_paths(path):
+    tools.begin_turn(FakeHA(), None)
+    with pytest.raises(ToolError, match="Unknown public document"):
+        tools.read_cytech_docs(path)
+
+
+def test_read_docs_tag_404_falls_back_to_main(monkeypatch):
+    http = bind_docs(
+        monkeypatch, [FakeResponse(status=404), FakeResponse(body=DOC)]
+    )
+    out = tools.read_cytech_docs("cytech_ai_assistant/DOCS.md")
+
+    assert http.calls[0][0].endswith("/61/cytech_ai_assistant/DOCS.md")
+    assert http.calls[1][0].endswith("/main/cytech_ai_assistant/DOCS.md")
+    assert "at ref main" in out
+    assert "not published for configuration version 61" in out
+    assert "battery words here" in out
+
+
+@pytest.mark.parametrize("version", ["unknown", "unavailable", "62.0", "v62", "0", ""])
+def test_read_docs_invalid_version_uses_main(monkeypatch, version):
+    http = bind_docs(monkeypatch, [FakeResponse(body=DOC)], version=version)
+    out = tools.read_cytech_docs("SUPPORT.md")
+
+    assert "/main/SUPPORT.md" in http.calls[0][0]
+    assert "could not be read" in out
+
+
+def test_read_docs_missing_version_entity_uses_main(monkeypatch):
+    http = FakeHTTP([FakeResponse(body=DOC)])
+    monkeypatch.setattr(tools.requests, "get", http)
+    tools.begin_turn(FakeHA(), None)
+
+    out = tools.read_cytech_docs("SUPPORT.md")
+
+    assert "/main/SUPPORT.md" in http.calls[0][0]
+    assert "could not be read" in out
+
+
+def test_read_docs_both_404(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(status=404), FakeResponse(status=404)])
+    with pytest.raises(ToolError, match="not published"):
+        tools.read_cytech_docs("SUPPORT.md")
+
+
+def test_read_docs_contains_filters_sections(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=DOC)])
+    out = tools.read_cytech_docs("SUPPORT.md", contains="BATTERY")
+
+    assert "battery words here" in out
+    assert "network words here" not in out
+    assert "BATTERY" not in out
+
+
+def test_read_docs_contains_no_match_lists_headings(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=DOC)])
+    out = tools.read_cytech_docs("SUPPORT.md", contains="zebra")
+
+    assert "No section" in out
+    assert "## Battery" in out
+    assert "zebra" not in out
+
+
+def test_read_docs_filter_is_clamped(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=DOC)])
+    needle = "x" * 200 + "battery"
+
+    out = tools.read_cytech_docs("SUPPORT.md", contains=needle)
+
+    assert "No section" in out
+    assert "x" * 81 not in out
+
+
+def test_read_docs_does_not_leak_filter_in_events(monkeypatch):
+    events = []
+    bind_docs(monkeypatch, [FakeResponse(body=DOC)], notify=events.append)
+
+    tools.read_cytech_docs("SUPPORT.md", contains="owner-secret-value")
+
+    assert events[0] == {
+        "type": "tool",
+        "status": "start",
+        "name": "read_cytech_docs",
+        "summary": "SUPPORT.md",
+    }
+    assert "owner-secret-value" not in json.dumps(events)
+
+
+def test_read_docs_two_read_budget_counts_fallback_once(monkeypatch):
+    http = bind_docs(
+        monkeypatch,
+        [
+            FakeResponse(status=404),
+            FakeResponse(body=DOC),
+            FakeResponse(status=404),
+            FakeResponse(body=DOC),
+        ],
+    )
+
+    tools.read_cytech_docs("SUPPORT.md")
+    tools.read_cytech_docs("SUPPORT.md")
+    with pytest.raises(ToolError, match="limit"):
+        tools.read_cytech_docs("SUPPORT.md")
+
+    assert len(http.calls) == 4
+
+
+def test_read_docs_refuses_redirect(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(status=302)])
+    with pytest.raises(ToolError, match="redirected"):
+        tools.read_cytech_docs("SUPPORT.md")
+
+
+def test_read_docs_refuses_unexpected_content_type(monkeypatch):
+    bind_docs(
+        monkeypatch,
+        [FakeResponse(body=b"<html></html>", content_type="text/html; charset=utf-8")],
+    )
+    with pytest.raises(ToolError, match="unexpected format"):
+        tools.read_cytech_docs("SUPPORT.md")
+
+
+def test_read_docs_http_error(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(status=500)])
+    with pytest.raises(ToolError, match="HTTP 500"):
+        tools.read_cytech_docs("SUPPORT.md")
+
+
+def test_read_docs_network_error(monkeypatch):
+    bind_docs(monkeypatch, [requests.ConnectionError("boom")])
+    with pytest.raises(ToolError, match="Cannot reach"):
+        tools.read_cytech_docs("SUPPORT.md")
+
+
+def test_read_docs_caps_download_and_output(monkeypatch):
+    body = b"x" * (tools.MAX_DOC_DOWNLOAD_BYTES + 5_000)
+    bind_docs(monkeypatch, [FakeResponse(body=body)])
+
+    out = tools.read_cytech_docs("SUPPORT.md")
+
+    assert "cut at the size limit" in out
+    assert len(out.encode("utf-8")) <= tools.MAX_DOC_OUTPUT_BYTES
+
+
+def test_read_docs_normalizes_line_endings(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=b"# Title\r\n\r\nbody\r\n")])
+    out = tools.read_cytech_docs("SUPPORT.md")
+
+    assert "\r" not in out
+    assert "# Title\n\nbody" in out
+
+
+def test_read_docs_redacts_document_text(monkeypatch):
+    body = (
+        b"# Secrets\n\npassword=hunter2\n\n"
+        b"token sk-ant-abcdefghijkl\n\ncyc_abcdefghijklmnopqrstuvwx\n"
+    )
+    bind_docs(monkeypatch, [FakeResponse(body=body)])
+    out = tools.read_cytech_docs("SUPPORT.md")
+
+    assert "hunter2" not in out
+    assert "sk-ant-abcdefghijkl" not in out
+    assert "cyc_abcdefghijklmnopqrstuvwx" not in out
+    assert "[redacted" in out
+
+
+def test_read_docs_is_registered():
+    assert tools.read_cytech_docs in tools.TOOLS

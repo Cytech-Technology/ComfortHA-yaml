@@ -31,6 +31,7 @@
           <p class="subtitle">
             Read-only help for your Comfort system
             <span class="model-pill">{{ model_label }}</span>
+            {% if version %}<span class="version-pill">v{{ version }}</span>{% endif %}
           </p>
         </div>
       </div>
@@ -52,15 +53,19 @@
       <section id="welcome" class="welcome">
         <h2>How can I help?</h2>
         <p>
-          Ask about your Comfort alarm, zones, battery, or system health. I can
-          read the current state and logs of this Home Assistant, but I cannot
-          change anything.
+          Ask about your Comfort alarm, zones, battery, or system health — or
+          general Home Assistant topics such as dashboards and integrations. I
+          can read the current state and logs of this Home Assistant, but I
+          cannot change anything. Answers are limited by a daily and monthly AI
+          allowance.
         </p>
         <div class="suggestions">
           <button type="button" class="suggestion">Is my alarm in trouble?</button>
           <button type="button" class="suggestion">Which zones are open?</button>
           <button type="button" class="suggestion">How is my system health?</button>
-          <button type="button" class="suggestion">What does "disarmed" mean if the panel shows Trouble?</button>
+          <button type="button" class="suggestion">Help me design a dashboard</button>
+          <button type="button" class="suggestion">How do I add a Z-Wave/Zigbee integration?</button>
+          <button type="button" class="suggestion">How can I get Remote Support from Cytech?</button>
         </div>
       </section>
       <div id="messages" class="messages" aria-live="polite"></div>

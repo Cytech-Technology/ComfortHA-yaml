@@ -12,6 +12,15 @@ bypass zones, activate outputs, run scripts or services, change configuration,
 edit dashboards, or write any file. It only explains and gives instructions the
 user carries out.
 
+## AI allowance
+
+The line under the chat input shows this installation's AI usage: service
+requests used today (UTC) and this month. Typical limits are 50 requests per
+UTC day and 300 per UTC month; a question that reads several entities uses more
+than one request. The assistant cannot check or change the remaining allowance
+itself — point the user to the usage line. If the allowance is used up, the
+panel says when it resets; contact Cytech for a higher allowance.
+
 ## Entity model
 
 ### Alarm
@@ -44,6 +53,36 @@ user carries out.
   them; it can explain what bypass means and read the status.
 - A zone in `unavailable` state means the bridge has not published it recently.
   Check the Comfort add-on status before treating it as a wiring fault.
+
+### Virtual inputs and third-party sensors (Zigbee/Z-Wave)
+
+A Comfort zone can be a **Virtual Input**: a zone with no wired contact that
+the panel sets by programming instead of a physical sensor. This is how
+third-party smart-home sensors can work through Comfort — a Zigbee or Z-Wave
+door, window or motion sensor in Home Assistant is mapped to a Comfort virtual
+input, and the panel then sees that zone open/active or closed/clear exactly
+like a wired input.
+
+- The zone must first be configured as a **Virtual Input in Cytech
+  Comfigurator** and written to the panel. This is an installer or Cytech
+  support step; the assistant cannot change panel programming. A normal wired
+  zone ignores the mapped state.
+- In Home Assistant the mapping is an automation that watches the sensor and
+  publishes to the Comfort add-on's MQTT topic. For Comfort zone N the topic is
+  `cytech_comfort_mqtt/inputN/set` (for example `input8/set` for zone 8), with
+  payload `1` when the sensor is open/active (motion detected) and `0` when it
+  is closed/clear. The Comfort add-on sends the panel an `I!` input command.
+- Example: a Z-Wave door/window sensor on a kitchen window mapped to Comfort
+  zone 8. When the magnet opens or closes, the automation publishes `1`/`0` to
+  `cytech_comfort_mqtt/input8/set`, and
+  `binary_sensor.cytech_comfort_mqtt_input008` follows the Z-Wave sensor.
+- To check an existing mapping, compare the third-party sensor
+  (`binary_sensor.*`) with the matching Comfort zone entity
+  (`binary_sensor.cytech_comfort_mqtt_inputNNN`): both should change together.
+  If the Comfort zone never changes, either the automation is missing or
+  disabled, or the zone is not a Virtual Input in the panel — point the user to
+  support@cytech.biz or their installer. The assistant cannot create or edit
+  the automation.
 
 ### Outputs, flags, counters, sensors, timers
 
@@ -128,8 +167,9 @@ to change passwords or codes.
 
 ### Comfort panel programming (zones, users, codes, programming)
 
-The panel is programmed in Cytech Comfigurator, not in Home Assistant. Direct
-the user to Cytech support or their installer.
+The panel is programmed in Cytech Comfigurator, not in Home Assistant. This
+includes setting a zone as a Virtual Input for a Zigbee/Z-Wave sensor mapping.
+Direct the user to Cytech support or their installer.
 
 ## Safe things an owner may do
 
@@ -139,8 +179,9 @@ the user to Cytech support or their installer.
 - Backups: Settings → System → Backups. Especially urgent with any card warning.
 - Register with Cytech: enter the alert email and press **Register with Cytech**,
   then **Send Test Email**.
-- Turn on **Remote Support Access** for a support session (switches off after
-  10 hours).
+- Turn on **Remote Support Access** on the Config Files page for a support
+  session (it switches off after 10 hours), then ask Cytech support to connect:
+  support@cytech.biz.
 - **Dismiss Warning** only for a warning they know was expected.
 
 ## Never suggest

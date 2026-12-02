@@ -71,6 +71,50 @@ def test_index_without_prefix(client):
     assert "path=/" in response.headers.get("Set-Cookie", "").lower()
 
 
+def test_index_shows_app_version(client, monkeypatch):
+    monkeypatch.setattr(server, "addon_version", lambda: "0.1.2")
+
+    html = client.get("/").get_data(as_text=True)
+
+    assert "v0.1.2" in html
+
+
+def test_addon_version_from_supervisor(monkeypatch):
+    class FakeInfo:
+        def json(self):
+            return {"data": {"version": "9.9.9"}}
+
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "token")
+    monkeypatch.setattr(server.requests, "get", lambda *a, **k: FakeInfo())
+    server.addon_version.cache_clear()
+    try:
+        assert server.addon_version() == "9.9.9"
+    finally:
+        server.addon_version.cache_clear()
+
+
+def test_addon_version_blank_without_token(monkeypatch):
+    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+    server.addon_version.cache_clear()
+    try:
+        assert server.addon_version() == ""
+    finally:
+        server.addon_version.cache_clear()
+
+
+def test_addon_version_blank_when_supervisor_fails(monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise server.requests.ConnectionError("down")
+
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "token")
+    monkeypatch.setattr(server.requests, "get", fail)
+    server.addon_version.cache_clear()
+    try:
+        assert server.addon_version() == ""
+    finally:
+        server.addon_version.cache_clear()
+
+
 def test_security_headers(client):
     response = client.get("/")
 

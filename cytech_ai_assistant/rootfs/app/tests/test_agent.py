@@ -237,15 +237,13 @@ def test_refused_tool_call_is_not_executed():
     assert session.messages == []
 
 
-def _api_error(cls, status, headers=None):
+def _api_error(cls, status, headers=None, api_message="x"):
     request = httpx2.Request("POST", "https://proxy.test/v1/messages")
+    body = {"type": "error", "error": {"type": "x", "message": api_message}}
     response = httpx2.Response(
-        status,
-        request=request,
-        headers=headers or {},
-        json={"type": "error", "error": {"type": "x", "message": "x"}},
+        status, request=request, headers=headers or {}, json=body
     )
-    return cls("error", response=response, body={})
+    return cls("error", response=response, body=body)
 
 
 def test_invalid_token_is_friendly():
@@ -269,6 +267,36 @@ def test_quota_is_friendly():
     assert "monthly AI allowance" in text
     assert "resets on" in text
     assert "(UTC)" in text
+
+
+def test_daily_quota_is_friendly():
+    error = _api_error(
+        anthropic.RateLimitError,
+        429,
+        headers={"retry-after": "3600"},
+        api_message="Daily request quota exceeded for this installation.",
+    )
+    agent = make_agent(make_settings(), FakeRunnerFactory([]))
+
+    text = agent._friendly_error(error)
+
+    assert "daily AI allowance" in text
+    assert "monthly" not in text
+    assert "resets on" in text
+    assert "(UTC)" in text
+
+
+def test_daily_quota_without_retry_after_says_midnight():
+    error = _api_error(
+        anthropic.RateLimitError,
+        429,
+        api_message="Daily request quota exceeded for this installation.",
+    )
+    agent = make_agent(make_settings(), FakeRunnerFactory([]))
+
+    text = agent._friendly_error(error)
+
+    assert "midnight UTC" in text
 
 
 def test_exhausted_turns_start_a_new_conversation():

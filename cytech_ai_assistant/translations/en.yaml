@@ -14,4 +14,4 @@ configuration:
     name: AI model
     description: >-
       Sonnet 5.5 gives the best answers for troubleshooting. Haiku 4.5 is
-      faster and uses less of the monthly allowance but is less thorough.
+      faster and uses less of the AI allowance but is less thorough.

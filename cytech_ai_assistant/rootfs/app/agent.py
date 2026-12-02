@@ -268,7 +268,21 @@ class Agent:
 
 
 def _quota_message(exc: anthropic.RateLimitError) -> str:
-    text = "The monthly AI allowance for this installation is used up."
+    # The proxy checks the daily cap before the monthly one and names the
+    # period in its error message. Take it from the SDK attribute when
+    # available, else from the decoded response body.
+    api_message = getattr(exc, "api_message", None) or ""
+    if not api_message:
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict):
+            error = body.get("error")
+            if isinstance(error, dict):
+                api_message = error.get("message") or ""
+    daily = api_message.lower().startswith("daily")
+    if daily:
+        text = "The daily AI allowance for this installation is used up."
+    else:
+        text = "The monthly AI allowance for this installation is used up."
     headers = getattr(getattr(exc, "response", None), "headers", {}) or {}
     retry_after = headers.get("retry-after")
     try:
@@ -281,6 +295,8 @@ def _quota_message(exc: anthropic.RateLimitError) -> str:
         # before it (which would show the previous day).
         reset = datetime.now(timezone.utc) + timedelta(seconds=seconds + 1)
         text += f" It resets on {reset.day} {reset.strftime('%B %Y')} (UTC)."
+    elif daily:
+        text += " It resets at midnight UTC."
     else:
         text += " It resets on the first day of next month (UTC)."
     return text + " Contact Cytech support if you need a higher allowance."

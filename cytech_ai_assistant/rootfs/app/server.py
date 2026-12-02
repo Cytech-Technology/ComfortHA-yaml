@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 import requests
@@ -31,6 +32,36 @@ log = logging.getLogger("server")
 COOKIE_NAME = "cytech_sid"
 COOKIE_MAX_AGE = 7 * 24 * 3600
 _DONE = object()
+
+SUPERVISOR_ADDON_INFO = "http://supervisor/addons/self/info"
+
+
+@lru_cache(maxsize=1)
+def addon_version() -> str:
+    """Installed app version from the Supervisor, or "" outside an app.
+
+    Every app can call /addons/self/info with its SUPERVISOR_TOKEN without
+    the hassio_api option. One fetch per process is enough: the running
+    container is recreated for every new version.
+    """
+    token = os.environ.get("SUPERVISOR_TOKEN", "")
+    if not token:
+        return ""
+    try:
+        response = requests.get(
+            SUPERVISOR_ADDON_INFO,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+            },
+            timeout=3,
+        )
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        return ""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    version = data.get("version") if isinstance(data, dict) else None
+    return version if isinstance(version, str) else ""
 
 
 def _json_default(value):
@@ -232,6 +263,7 @@ def create_app(settings: Settings | None = None, ha: HAClient | None = None) -> 
                 "index.html",
                 base=base(),
                 model=settings.model,
+                version=addon_version(),
                 configured=settings.configured,
                 ha_configured=settings.is_ha_configured,
             )

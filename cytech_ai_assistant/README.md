@@ -20,9 +20,13 @@ This App answers owner and installer questions such as:
   alarm panel entity that shows `disarmed` for Trouble and Alert.
 - "Which zones are open?"
 - "How is my system health?" — battery, SD card, restarts, network.
+- "Help me design a dashboard" / "How do I add a Z-Wave/Zigbee integration?"
+  — general Home Assistant guidance; the App never changes anything.
+- "How can I get Remote Support from Cytech?" — how to turn on the 10-hour
+  Remote Support Access window from the Config Files page.
 
 It uses Cytech's AI service. Each installation is issued a token, and usage is
-limited to a monthly allowance; contact Cytech if you need more.
+limited to a daily and monthly allowance; contact Cytech if you need more.
 
 ## Requirements
 
@@ -46,8 +50,12 @@ limited to a monthly allowance; contact Cytech if you need more.
 Conversations are processed by Anthropic's Claude API through Cytech's
 `ai.cytech.biz` service. Cytech's server stores only a hash of the installation
 token and per-month token counts — never chat content. The App talks to Home
-Assistant with read-only GET requests. Never type passwords, alarm codes,
-remote-access links, or `cytech_secrets` content into the chat.
+Assistant with read-only GET requests. For some general questions it may also
+fetch one of four audited public Cytech documents from `raw.githubusercontent.com`;
+the URL carries only the document name and the configuration version — no Home
+Assistant data, chat text, or token — though GitHub can see the device's IP
+address. Never type passwords, alarm codes, remote-access links, or
+`cytech_secrets` content into the chat.
 
 See [DOCS.md](DOCS.md) for full documentation.
 

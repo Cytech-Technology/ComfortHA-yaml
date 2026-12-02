@@ -29,6 +29,7 @@
     get_history: "Checking recent history",
     get_log_errors: "Scanning the Home Assistant log",
     get_system_info: "Checking your system",
+    read_cytech_docs: "Reading Cytech documentation",
   };
 
   // ---- small helpers ------------------------------------------------
@@ -214,9 +215,21 @@
       const used = number(data.used && data.used.requests);
       const limit = number(data.limits && data.limits.requests);
       if (limit <= 0) throw new Error("unavailable");
-      usageEl.textContent =
-        `AI allowance: ${used.toLocaleString()} of ` +
-        `${limit.toLocaleString()} service requests used this month`;
+      const daily = data.daily || {};
+      const dailyUsed = number(daily.used && daily.used.requests);
+      const dailyLimit = number(daily.limits && daily.limits.requests);
+      const parts = [];
+      if (dailyLimit > 0) {
+        parts.push(
+          `${dailyUsed.toLocaleString()} of ${dailyLimit.toLocaleString()} ` +
+            `service requests used today (UTC)`
+        );
+      }
+      parts.push(
+        `${used.toLocaleString()} of ${limit.toLocaleString()} ` +
+          `used this month`
+      );
+      usageEl.textContent = `AI allowance: ${parts.join("; ")}`;
       show(usageEl);
     } catch (_) {
       hide(usageEl);

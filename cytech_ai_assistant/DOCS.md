@@ -6,7 +6,9 @@
 
 The Cytech AI Assistant answers questions about your Comfort system from inside
 Home Assistant. It reads the live state of this Home Assistant — entities, recent
-history, and recent warnings and errors — and explains what it sees.
+history, and recent warnings and errors — and explains what it sees. For general
+questions about the Cytech pages or this App, it can also consult the published
+Cytech documentation for your configuration version.
 
 It is designed for both **owners** and **installers**:
 
@@ -62,19 +64,22 @@ disabled until a token is entered.
 
 Type a question in the box at the bottom and press **Enter** (use **Shift+Enter**
 for a new line). While an answer is being prepared, the panel shows what it is
-reading — for example "Reading an entity" or "Scanning the Home Assistant log".
+reading — for example "Reading an entity", "Scanning the Home Assistant log", or
+"Reading Cytech documentation".
 
 - **New chat** clears the conversation and starts fresh.
 - **Stop** ends the current answer. The partial answer stays on screen.
-- The line under the input shows how much of this installation's monthly AI
-  allowance has been used.
+- The line under the input shows this installation's AI usage: service requests
+  used today (UTC) and this month.
 
 Example questions:
 
 - "Is my alarm in trouble?"
 - "Which zones are open, and since when?"
 - "How is my system health?"
-- "The alarm panel says disarmed, but the keypad shows Trouble. What is going on?"
+- "Help me design a dashboard."
+- "How do I add a Z-Wave/Zigbee integration?"
+- "How can I get Remote Support from Cytech?"
 - "Show me the errors in the Home Assistant log for the Comfort add-on."
 
 Follow-up questions keep the conversation context, up to 20 questions, after
@@ -96,6 +101,13 @@ which a new conversation starts automatically.
   API, plus the read-only `system_log/list` command over the websocket API when
   the log-file endpoint is unavailable. There is no code path that writes, calls
   a service, or controls a device.
+- **Public documentation lookup:** for some general questions, the assistant may
+  fetch one of four audited public documents from `raw.githubusercontent.com`
+  (the Cytech-Technology/ComfortHA-yaml repository). The request is a fixed GET
+  for a named document, matched to your configuration version; the URL carries
+  only the document name and that version — no Home Assistant data, chat text,
+  or token. As with any web request, GitHub can see this device's IP address.
+  No local file is read for this lookup, and nothing is uploaded.
 - **No chat storage on Cytech servers:** the `ai.cytech.biz` relay stores a hash
   of the installation token and monthly token counts. It does not store prompts,
   answers, entity data, or IP addresses.
@@ -124,10 +136,11 @@ Two models are available in the `model` option:
 
 No other model is permitted. Each installation has a monthly allowance, by
 default 300 service requests per month, resetting on the first day of each
-month (UTC). The panel shows the requests used. A question that needs the
-assistant to look at several entities uses more than one request. When the
-allowance is used up, the assistant explains when it resets. Contact Cytech if
-you need a higher allowance.
+month (UTC). On top of that, a daily cap of 50 requests per UTC day stops one
+busy day from using up the whole month. The panel shows the requests used today
+and this month. A question that needs the assistant to look at several entities
+uses more than one request. When an allowance is used up, the assistant explains
+which one and when it resets. Contact Cytech if you need a higher allowance.
 
 ---
 
@@ -138,7 +151,7 @@ you need a higher allowance.
 | "This assistant is not set up yet" | No installation token in the App configuration. | Enter the token from Cytech or your installer, then restart the App. |
 | "The AI installation token is not valid" | The token was mistyped or has been replaced. | Ask Cytech or your installer for the current token and re-enter it. |
 | "AI access for this installation has been revoked" | Cytech has disabled the token. | Contact Cytech support. |
-| "The monthly AI allowance ... is used up" | Quota reached for this month. | Wait for the reset date shown, or contact Cytech. |
+| "The daily AI allowance ... is used up" or "The monthly AI allowance ..." | Daily or monthly quota reached. | Wait for the reset date shown, or contact Cytech. |
 | "The AI service cannot be reached right now" | The Home Assistant device has no internet access, or the service is down. | Check the network, then try again. |
 | "Home Assistant rejected the add-on's access" | The App was started without a valid Supervisor token. | Restart the App; if it persists, reinstall it. |
 | Chat works but Comfort entities are missing | The Comfort App is not installed or is not running. | Check the Cytech Comfort App and its logs. |

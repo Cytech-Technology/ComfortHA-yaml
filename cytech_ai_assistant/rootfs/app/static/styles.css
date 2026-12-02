@@ -124,7 +124,8 @@ body {
   gap: 6px;
 }
 
-.model-pill {
+.model-pill,
+.version-pill {
   display: inline-block;
   padding: 1px 8px;
   border: 1px solid var(--border);
