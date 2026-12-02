@@ -104,11 +104,13 @@ which a new conversation starts automatically.
 - **Public documentation lookup:** for some general questions, the assistant may
   fetch an audited public Cytech document from `raw.githubusercontent.com`: the
   owner guide, this App's documentation, the configuration release notes (the
-  same changelog the update screen shows), or the Cytech Comfort app's release
-  notes. These come from the Cytech-Technology/ComfortHA-yaml repository, or
-  from the separate cytechtech/ucmpi4 repository for the Comfort app. The
-  request is a fixed GET for a named document, normally matched to your
-  configuration version; release notes are always the latest published copy.
+  same changelog the update screen shows), or the Cytech Comfort app's
+  documentation and release notes. These come from the
+  Cytech-Technology/ComfortHA-yaml repository, or from the separate
+  cytechtech/ucmpi4 repository for the Comfort app. The request is a fixed GET
+  for a named document, normally matched to your configuration version; the
+  Comfort app documents and release notes are always the latest published
+  copies.
   The URL carries only the document name and that version — no Home Assistant
   data, chat text, or token. As with any web request, GitHub can see this
   device's IP address. No local file is read for this lookup, and nothing is

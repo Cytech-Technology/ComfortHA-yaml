@@ -1,6 +1,6 @@
 name: "Cytech AI Assistant"
 description: "Read-only AI assistant for Comfort questions and troubleshooting"
-version: "0.1.5"
+version: "0.1.6"
 slug: "cytech_ai_assistant"
 init: false
 startup: application

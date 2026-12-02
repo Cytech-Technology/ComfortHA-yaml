@@ -53,9 +53,9 @@ token and per-month token counts — never chat content. The App talks to Home
 Assistant with read-only GET requests. For some general questions it may also
 fetch an audited public Cytech document from `raw.githubusercontent.com` (the
 owner guide, the App's documentation, the configuration release notes, or the
-Cytech Comfort app's release notes); the URL carries only the document name and
-version — no Home Assistant data, chat text, or token — though GitHub can see
-the device's IP address. Never type
+Cytech Comfort app's documentation and release notes); the URL carries only the
+document name and version — no Home Assistant data, chat text, or token —
+though GitHub can see the device's IP address. Never type
 passwords, alarm codes, remote-access links, or `cytech_secrets` content into
 the chat.
 

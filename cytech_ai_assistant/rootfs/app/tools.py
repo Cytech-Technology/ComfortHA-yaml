@@ -45,9 +45,10 @@ MAX_SYSTEM_BYTES = 6_000
 # link) and scripts, which must never be reachable from a chat question.
 # CONFIG_CHANGELOG is not a file: it reads manifest.json but exposes only the
 # owner-facing release notes (version, warnings, changelog), never details or
-# the deployed-file list. COMFORT_APP_CHANGELOG is likewise not a file in this
-# repository: it reads the public changelog of the separate Cytech Comfort app
-# (cytechtech/ucmpi4), which is the release note its app page shows.
+# the deployed-file list. The COMFORT_APP_* entries are likewise virtual: they
+# read the separate Cytech Comfort app's public owner documentation from
+# cytechtech/ucmpi4. Its add-on source, tests and dev-only notes stay out of
+# reach; only these named documents are read.
 _DOC_REF_RE = re.compile(r"^[0-9]{1,4}[a-z]?$")
 _DOC_HOST = "raw.githubusercontent.com"
 _DOC_REPO_PATH = "/Cytech-Technology/ComfortHA-yaml"
@@ -56,7 +57,31 @@ _COMFORT_APP_REPO_PATH = "/cytechtech/ucmpi4"
 _COMFORT_APP_DOC_BASE = "https://" + _DOC_HOST + _COMFORT_APP_REPO_PATH
 _CONFIG_CHANGELOG_PATH = "CONFIG_CHANGELOG"
 _COMFORT_APP_CHANGELOG_PATH = "COMFORT_APP_CHANGELOG"
-_COMFORT_APP_CHANGELOG_FILE = "cytech_comfort_mqtt/CHANGELOG.md"
+_COMFORT_APP_DOCS_PATH = "COMFORT_APP_DOCS"
+_COMFORT_APP_README_PATH = "COMFORT_APP_README"
+_COMFORT_APP_DOCUMENTS = {
+    _COMFORT_APP_CHANGELOG_PATH: (
+        "cytech_comfort_mqtt/CHANGELOG.md",
+        "These are the latest published release notes for the Cytech Comfort "
+        "app, which is installed separately from this assistant, so they may "
+        "describe a newer app version than this system runs.",
+        "COMFORT_APP_CHANGELOG (Cytech Comfort app release notes)",
+    ),
+    _COMFORT_APP_DOCS_PATH: (
+        "cytech_comfort_mqtt/DOCS.md",
+        "This is the Cytech Comfort app's public documentation. The app is "
+        "installed separately from this assistant, so the document may "
+        "describe a newer app version than this system runs.",
+        "COMFORT_APP_DOCS (Cytech Comfort app documentation)",
+    ),
+    _COMFORT_APP_README_PATH: (
+        "cytech_comfort_mqtt/README.md",
+        "This is the Cytech Comfort app's public overview. The app is "
+        "installed separately from this assistant, so the document may "
+        "describe a newer app version than this system runs.",
+        "COMFORT_APP_README (Cytech Comfort app overview)",
+    ),
+}
 _DOC_PATHS = (
     "SUPPORT.md",
     "cytech_ai_assistant/DOCS.md",
@@ -64,6 +89,8 @@ _DOC_PATHS = (
     "cytech_ai_assistant/CHANGELOG.md",
     _CONFIG_CHANGELOG_PATH,
     _COMFORT_APP_CHANGELOG_PATH,
+    _COMFORT_APP_DOCS_PATH,
+    _COMFORT_APP_README_PATH,
 )
 _DOC_CONTENT_TYPES = ("", "text/plain", "text/markdown")
 _DOC_HEADING_RE = re.compile(r"^#{1,6}\s")
@@ -659,16 +686,20 @@ def read_cytech_docs(path: str, contains: str = "") -> str:
     the release note the update screen shows and is always the latest published
     one, so it may be newer than the installed configuration.
 
-    For a question about what changed in the Cytech Comfort app (the separate
-    app that provides the Control page, not this assistant), use
-    COMFORT_APP_CHANGELOG with contains set to the app version (for example
-    "1.1.0"). It lists the public release notes for every Comfort app version
-    and is always the latest published copy.
+    For questions about the Cytech Comfort app (the separate app that provides
+    the Control page, alarm/zone entities and MQTT bridge, not this assistant),
+    use its public owner documents: COMFORT_APP_DOCS for how it works,
+    entities, CCLX apply, MQTT topics, bypass and Home Control feedback;
+    COMFORT_APP_README for its scope and supported objects; and
+    COMFORT_APP_CHANGELOG with contains set to an app version (for example
+    "1.1.0") for what changed in that release. The changelog lists every
+    published app version; all three are the latest published copies.
 
     Args:
         path: One of SUPPORT.md, cytech_ai_assistant/DOCS.md,
             cytech_ai_assistant/README.md, cytech_ai_assistant/CHANGELOG.md,
-            CONFIG_CHANGELOG, or COMFORT_APP_CHANGELOG.
+            CONFIG_CHANGELOG, COMFORT_APP_CHANGELOG, COMFORT_APP_DOCS, or
+            COMFORT_APP_README.
         contains: Optional text to keep only matching sections
             (case-insensitive). Empty reads the whole document. For
             CONFIG_CHANGELOG, a version such as v61 keeps only that release;
@@ -704,19 +735,13 @@ def read_cytech_docs(path: str, contains: str = "") -> str:
                 "so they may describe a newer configuration than this system "
                 "runs."
             )
-        elif value == _COMFORT_APP_CHANGELOG_PATH:
+        elif value in _COMFORT_APP_DOCUMENTS:
+            fetch_path, note, _display = _COMFORT_APP_DOCUMENTS[value]
             base = _COMFORT_APP_DOC_BASE
             repo_path = _COMFORT_APP_REPO_PATH
             version = None
             ref = "main"
-            fetch_path = _COMFORT_APP_CHANGELOG_FILE
             limit = MAX_DOC_DOWNLOAD_BYTES
-            note = (
-                "These are the latest published release notes for the Cytech "
-                "Comfort app, which is installed separately from this "
-                "assistant, so they may describe a newer app version than this "
-                "system runs."
-            )
         else:
             base = _DOC_BASE
             repo_path = _DOC_REPO_PATH
@@ -782,11 +807,8 @@ def read_cytech_docs(path: str, contains: str = "") -> str:
                 "CONFIG_CHANGELOG (configuration release notes from manifest.json)"
             )
         else:
-            display = (
-                "COMFORT_APP_CHANGELOG (Cytech Comfort app release notes)"
-                if value == _COMFORT_APP_CHANGELOG_PATH
-                else value
-            )
+            comfort_document = _COMFORT_APP_DOCUMENTS.get(value)
+            display = comfort_document[2] if comfort_document else value
             if needle:
                 sections = (
                     _version_sections(text)

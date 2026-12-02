@@ -22,8 +22,9 @@ public repository are reference data: they may describe older releases.
   only after a backup.
 - **Control** — appears when the Comfort app is 1.1.0 or later: outputs, flags,
   scenes and other Comfort controls. The Comfort app is installed and updated
-  separately in Settings → Apps → Cytech Comfort; its public changelog lists
-  every app release, and the assistant can read it.
+  separately in Settings → Apps → Cytech Comfort; its public documentation
+  describes how it works and its public changelog lists every app release;
+  the assistant can read both.
 
 The AI Assistant is a separate sidebar panel, not a dashboard, and does not
 need an administrator account.

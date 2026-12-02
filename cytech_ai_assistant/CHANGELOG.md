@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.6
+
+- The assistant can now read the Cytech Comfort app's public documentation
+  and overview from the separate `cytechtech/ucmpi4` repository. That covers
+  how the app works, the entities it creates, applying a CCLX, MQTT topics and
+  per-zone bypass, Home Control feedback, and supported systems, alongside the
+  0.1.5 release-notes lookup. The app's source, tests and developer-only notes
+  remain unreadable.
+
 ## 0.1.5
 
 - The assistant can now answer what changed in a Cytech Comfort app version

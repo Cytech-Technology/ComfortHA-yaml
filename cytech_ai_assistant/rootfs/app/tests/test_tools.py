@@ -339,6 +339,8 @@ def test_read_docs_pins_installed_version(monkeypatch):
         "../SUPPORT.md",
         "/SUPPORT.md",
         "SUPPORT.md?raw=1",
+        "cytech_comfort_mqtt/DOCS.md",
+        "cytechtech/ucmpi4/DOCS.md",
     ],
 )
 def test_read_docs_rejects_unlisted_paths(path):
@@ -464,6 +466,57 @@ def test_read_comfort_app_changelog_unknown_version_lists_sections(monkeypatch):
     assert "No section of COMFORT_APP_CHANGELOG matched" in out
     assert "## [1.1.0] 2026-11-22" in out
     assert "## [1.0.11] 2026-10-01" in out
+
+
+COMFORT_APP_DOCS = (
+    b"# Cytech Comfort\n\nintro words\n\n"
+    b"## Alarm Control\n\narm modes here\n\n"
+    b"## Home Control MQTT\n\nhome control words here\n"
+)
+
+COMFORT_APP_README = (
+    b"# Comfort to MQTT\n\nabout words here\n\n"
+    b"## Comfort Home Control\n\nsupported objects here\n"
+)
+
+
+def test_read_comfort_app_docs(monkeypatch):
+    http = bind_docs(monkeypatch, [FakeResponse(body=COMFORT_APP_DOCS)])
+
+    out = tools.read_cytech_docs("COMFORT_APP_DOCS")
+
+    assert http.calls[0][0] == (
+        "https://raw.githubusercontent.com/cytechtech/ucmpi4/"
+        "main/cytech_comfort_mqtt/DOCS.md"
+    )
+    assert "COMFORT_APP_DOCS (Cytech Comfort app documentation)" in out
+    assert "raw.githubusercontent.com/cytechtech/ucmpi4" in out
+    assert "arm modes here" in out
+    assert "home control words here" in out
+    assert "installed separately" in out
+
+
+def test_read_comfort_app_docs_filters_sections(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=COMFORT_APP_DOCS)])
+
+    out = tools.read_cytech_docs("COMFORT_APP_DOCS", contains="Home Control")
+
+    assert "home control words here" in out
+    assert "arm modes here" not in out
+
+
+def test_read_comfort_app_readme(monkeypatch):
+    http = bind_docs(monkeypatch, [FakeResponse(body=COMFORT_APP_README)])
+
+    out = tools.read_cytech_docs("COMFORT_APP_README")
+
+    assert http.calls[0][0] == (
+        "https://raw.githubusercontent.com/cytechtech/ucmpi4/"
+        "main/cytech_comfort_mqtt/README.md"
+    )
+    assert "COMFORT_APP_README (Cytech Comfort app overview)" in out
+    assert "about words here" in out
+    assert "supported objects here" in out
 
 
 def test_docs_http_get_refuses_a_lookalike_comfort_repo():
