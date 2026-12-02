@@ -72,6 +72,73 @@ def _json_default(value):
     raise TypeError(f"cannot save {type(value).__name__}")
 
 
+_THINKING_TYPES = ("thinking", "redacted_thinking")
+
+
+def _replayable_messages(messages: list) -> list:
+    """Drop saved blocks the AI service rejects after an App update.
+
+    A thinking block's signature is bound to the system prompt and tool
+    definitions that were current when it was created, so a conversation
+    saved by an earlier App version is refused with "Invalid signature in
+    thinking block". Older SDK serializations also wrote
+    ``tool_use.caller = null``, which the API now wants as an object. Both
+    are safe to drop: the rest of the turn replays unchanged.
+    """
+    cleaned: list = []
+    for message in messages:
+        if not isinstance(message, dict) or not isinstance(
+            message.get("role"), str
+        ):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            blocks = []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                kind = block.get("type")
+                if kind in _THINKING_TYPES:
+                    continue
+                if kind == "tool_use":
+                    block = {
+                        key: value
+                        for key, value in block.items()
+                        if key not in ("caller", "toolset_name")
+                        or isinstance(value, dict)
+                    }
+                blocks.append(block)
+            if not blocks:
+                continue
+            message = {**message, "content": blocks}
+        elif not isinstance(content, str):
+            continue
+        if cleaned and cleaned[-1]["role"] == message["role"]:
+            cleaned[-1] = _merge_messages(cleaned[-1], message)
+        else:
+            cleaned.append(message)
+    return cleaned
+
+
+def _merge_messages(first: dict, second: dict) -> dict:
+    """Combine two same-role messages left adjacent after dropping a turn.
+
+    The API wants tool results immediately after their tool_use, so they stay
+    first in a combined user turn.
+    """
+
+    def blocks(message: dict) -> list:
+        content = message["content"]
+        if isinstance(content, str):
+            return [{"type": "text", "text": content}]
+        return list(content)
+
+    combined = blocks(first) + blocks(second)
+    tool_results = [b for b in combined if b.get("type") == "tool_result"]
+    others = [b for b in combined if b.get("type") != "tool_result"]
+    return {**first, "content": tool_results + others}
+
+
 class SessionStore:
     """Conversations kept in memory, mirrored to /data so a restart keeps them.
 
@@ -115,7 +182,7 @@ class SessionStore:
             ):
                 continue
             self._items[sid] = Session(
-                messages=messages,
+                messages=_replayable_messages(messages),
                 turns=int(saved.get("turns") or 0),
                 last_used=float(last_used),
             )

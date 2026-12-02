@@ -320,6 +320,174 @@ def test_session_store_prunes_expired_conversations(tmp_path):
     assert store.get("gone") is None
 
 
+def test_session_store_drops_stale_thinking_blocks(tmp_path):
+    path = tmp_path / "sessions.json"
+    now = time.time()
+    path.write_text(
+        json.dumps(
+            {
+                "sid": {
+                    "messages": [
+                        {"role": "user", "content": "hello"},
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "thinking",
+                                    "thinking": "",
+                                    "signature": "old-signature",
+                                },
+                                {"type": "redacted_thinking", "data": "secret"},
+                                {"type": "text", "text": "hi"},
+                            ],
+                        },
+                    ],
+                    "turns": 1,
+                    "last_used": now,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    restored = server.SessionStore(path=str(path)).get("sid")
+
+    assert restored is not None
+    assert restored.messages[0] == {"role": "user", "content": "hello"}
+    assert restored.messages[1]["content"] == [{"type": "text", "text": "hi"}]
+
+
+def test_session_store_repairs_legacy_tool_use_fields(tmp_path):
+    path = tmp_path / "sessions.json"
+    now = time.time()
+    path.write_text(
+        json.dumps(
+            {
+                "sid": {
+                    "messages": [
+                        {"role": "user", "content": "hello"},
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "old",
+                                    "name": "get_entity",
+                                    "input": {"entity_id": "sensor.x"},
+                                    "caller": None,
+                                    "toolset_name": None,
+                                },
+                                {
+                                    "type": "tool_use",
+                                    "id": "new",
+                                    "name": "get_entity",
+                                    "input": {"entity_id": "sensor.y"},
+                                    "caller": {"type": "direct"},
+                                },
+                            ],
+                        },
+                    ],
+                    "turns": 1,
+                    "last_used": now,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    restored = server.SessionStore(path=str(path)).get("sid")
+    old, new = restored.messages[1]["content"]
+
+    assert "caller" not in old
+    assert "toolset_name" not in old
+    assert new["caller"] == {"type": "direct"}
+
+
+def test_session_store_merges_messages_left_adjacent(tmp_path):
+    path = tmp_path / "sessions.json"
+    now = time.time()
+    path.write_text(
+        json.dumps(
+            {
+                "sid": {
+                    "messages": [
+                        {"role": "user", "content": "hello"},
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "thinking",
+                                    "thinking": "",
+                                    "signature": "old-signature",
+                                }
+                            ],
+                        },
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "tool_result",
+                                    "tool_use_id": "t1",
+                                    "content": "ok",
+                                }
+                            ],
+                        },
+                    ],
+                    "turns": 1,
+                    "last_used": now,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    restored = server.SessionStore(path=str(path)).get("sid")
+
+    assert len(restored.messages) == 1
+    assert restored.messages[0]["role"] == "user"
+    content = restored.messages[0]["content"]
+    assert [block["type"] for block in content] == ["tool_result", "text"]
+    assert content[1]["text"] == "hello"
+
+
+def test_session_store_rewrites_repaired_history(tmp_path):
+    path = tmp_path / "sessions.json"
+    now = time.time()
+    path.write_text(
+        json.dumps(
+            {
+                "sid": {
+                    "messages": [
+                        {"role": "user", "content": "hello"},
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "thinking",
+                                    "thinking": "",
+                                    "signature": "old-signature",
+                                },
+                                {"type": "text", "text": "hi"},
+                            ],
+                        },
+                    ],
+                    "turns": 1,
+                    "last_used": now,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    store = server.SessionStore(path=str(path))
+    store.save()
+    saved = json.loads(path.read_text(encoding="utf-8"))
+
+    assert saved["sid"]["messages"][1]["content"] == [
+        {"type": "text", "text": "hi"}
+    ]
+
+
 def test_chat_saves_conversation(tmp_path):
     settings = make_settings(tmp_path)
     app = server.create_app(settings, ha=object())

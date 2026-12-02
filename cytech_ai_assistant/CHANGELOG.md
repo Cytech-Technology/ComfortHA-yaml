@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3
+
+- A conversation saved before an App update could be refused by the AI
+  service ("The AI service rejected the request"). Saved thinking blocks are
+  now dropped and old tool-call fields repaired when a conversation is
+  restored, so it continues instead of failing. **New chat** clears one that
+  is already open.
+
 ## 0.1.2
 
 - "How can I help?" examples now include designing a dashboard, adding a
