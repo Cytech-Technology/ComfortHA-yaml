@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.5
+
+- The assistant can now answer what changed in a Cytech Comfort app version
+  (for example 1.1.0). It reads the Comfort app's public changelog from the
+  separate `cytechtech/ucmpi4` repository — the same release notes published
+  with the app — and keeps only the version asked about. The configuration's
+  own release notes are separate and are unchanged.
+
 ## 0.1.4
 
 - The assistant can now answer questions about what changed in a Cytech

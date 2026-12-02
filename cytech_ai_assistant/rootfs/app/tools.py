@@ -45,18 +45,25 @@ MAX_SYSTEM_BYTES = 6_000
 # link) and scripts, which must never be reachable from a chat question.
 # CONFIG_CHANGELOG is not a file: it reads manifest.json but exposes only the
 # owner-facing release notes (version, warnings, changelog), never details or
-# the deployed-file list.
+# the deployed-file list. COMFORT_APP_CHANGELOG is likewise not a file in this
+# repository: it reads the public changelog of the separate Cytech Comfort app
+# (cytechtech/ucmpi4), which is the release note its app page shows.
 _DOC_REF_RE = re.compile(r"^[0-9]{1,4}[a-z]?$")
 _DOC_HOST = "raw.githubusercontent.com"
 _DOC_REPO_PATH = "/Cytech-Technology/ComfortHA-yaml"
 _DOC_BASE = "https://" + _DOC_HOST + _DOC_REPO_PATH
+_COMFORT_APP_REPO_PATH = "/cytechtech/ucmpi4"
+_COMFORT_APP_DOC_BASE = "https://" + _DOC_HOST + _COMFORT_APP_REPO_PATH
 _CONFIG_CHANGELOG_PATH = "CONFIG_CHANGELOG"
+_COMFORT_APP_CHANGELOG_PATH = "COMFORT_APP_CHANGELOG"
+_COMFORT_APP_CHANGELOG_FILE = "cytech_comfort_mqtt/CHANGELOG.md"
 _DOC_PATHS = (
     "SUPPORT.md",
     "cytech_ai_assistant/DOCS.md",
     "cytech_ai_assistant/README.md",
     "cytech_ai_assistant/CHANGELOG.md",
     _CONFIG_CHANGELOG_PATH,
+    _COMFORT_APP_CHANGELOG_PATH,
 )
 _DOC_CONTENT_TYPES = ("", "text/plain", "text/markdown")
 _DOC_HEADING_RE = re.compile(r"^#{1,6}\s")
@@ -435,7 +442,7 @@ def _installed_version() -> str | None:
 def _http_get(
     url: str, limit: int = MAX_DOC_DOWNLOAD_BYTES
 ) -> tuple[int, str, bytes, bool]:
-    """GET one public document, refusing anything but the fixed host."""
+    """GET one public document, refusing anything but the fixed repositories."""
     try:
         parts = urlsplit(url)
         port = parts.port
@@ -449,7 +456,10 @@ def _http_get(
         or parts.password is not None
         or parts.query
         or parts.fragment
-        or not parts.path.startswith(_DOC_REPO_PATH + "/")
+        or not any(
+            parts.path.startswith(path + "/")
+            for path in (_DOC_REPO_PATH, _COMFORT_APP_REPO_PATH)
+        )
     ):
         raise ToolError("Document address refused.")
 
@@ -505,6 +515,26 @@ def _markdown_sections(text: str) -> list[str]:
     return sections
 
 
+def _version_sections(text: str) -> list[str]:
+    """Split a changelog at level-2 headings, keeping subsections with them.
+
+    The Comfort app changelog puts each release under ``## [version] date``
+    with ``### Added``/``### Fixed`` subsections. Splitting at every heading
+    would detach those subsections, so a version filter would return only the
+    heading and none of the changes.
+    """
+    sections: list[str] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("## ") and current:
+            sections.append("\n".join(current).strip())
+            current = []
+        current.append(line)
+    if current:
+        sections.append("\n".join(current).strip())
+    return [section for section in sections if section]
+
+
 def _clip_bytes(text: str, limit: int) -> str:
     encoded = text.encode("utf-8")
     if len(encoded) <= limit:
@@ -516,10 +546,14 @@ def _clip_bytes(text: str, limit: int) -> str:
     )
 
 
-def _doc_header(value: str, ref: str, note: str, truncated: bool) -> str:
-    header = (
-        f"Public document {value} from {_DOC_HOST}{_DOC_REPO_PATH} at ref {ref}."
-    )
+def _doc_header(
+    value: str,
+    ref: str,
+    note: str,
+    truncated: bool,
+    repo_path: str = _DOC_REPO_PATH,
+) -> str:
+    header = f"Public document {value} from {_DOC_HOST}{repo_path} at ref {ref}."
     if note:
         header += " " + note
     if truncated:
@@ -625,13 +659,21 @@ def read_cytech_docs(path: str, contains: str = "") -> str:
     the release note the update screen shows and is always the latest published
     one, so it may be newer than the installed configuration.
 
+    For a question about what changed in the Cytech Comfort app (the separate
+    app that provides the Control page, not this assistant), use
+    COMFORT_APP_CHANGELOG with contains set to the app version (for example
+    "1.1.0"). It lists the public release notes for every Comfort app version
+    and is always the latest published copy.
+
     Args:
         path: One of SUPPORT.md, cytech_ai_assistant/DOCS.md,
             cytech_ai_assistant/README.md, cytech_ai_assistant/CHANGELOG.md,
-            or CONFIG_CHANGELOG.
+            CONFIG_CHANGELOG, or COMFORT_APP_CHANGELOG.
         contains: Optional text to keep only matching sections
             (case-insensitive). Empty reads the whole document. For
-            CONFIG_CHANGELOG, a version such as v61 keeps only that release.
+            CONFIG_CHANGELOG, a version such as v61 keeps only that release;
+            for COMFORT_APP_CHANGELOG, a version such as 1.1.0 keeps only that
+            app release.
     """
     value = path.strip() if isinstance(path, str) else ""
     if value not in _DOC_PATHS:
@@ -651,6 +693,8 @@ def read_cytech_docs(path: str, contains: str = "") -> str:
             )
 
         if value == _CONFIG_CHANGELOG_PATH:
+            base = _DOC_BASE
+            repo_path = _DOC_REPO_PATH
             version = None
             ref = "main"
             fetch_path = "manifest.json"
@@ -660,7 +704,22 @@ def read_cytech_docs(path: str, contains: str = "") -> str:
                 "so they may describe a newer configuration than this system "
                 "runs."
             )
+        elif value == _COMFORT_APP_CHANGELOG_PATH:
+            base = _COMFORT_APP_DOC_BASE
+            repo_path = _COMFORT_APP_REPO_PATH
+            version = None
+            ref = "main"
+            fetch_path = _COMFORT_APP_CHANGELOG_FILE
+            limit = MAX_DOC_DOWNLOAD_BYTES
+            note = (
+                "These are the latest published release notes for the Cytech "
+                "Comfort app, which is installed separately from this "
+                "assistant, so they may describe a newer app version than this "
+                "system runs."
+            )
         else:
+            base = _DOC_BASE
+            repo_path = _DOC_REPO_PATH
             version = _installed_version()
             ref = version or "main"
             fetch_path = value
@@ -673,7 +732,7 @@ def read_cytech_docs(path: str, contains: str = "") -> str:
                     "software than this system."
                 )
 
-        url = f"{_DOC_BASE}/{ref}/{fetch_path}"
+        url = f"{base}/{ref}/{fetch_path}"
         if counter is not None:
             counter[0] += 1
         status, content_type, body, truncated = _http_get(url, limit=limit)
@@ -723,11 +782,20 @@ def read_cytech_docs(path: str, contains: str = "") -> str:
                 "CONFIG_CHANGELOG (configuration release notes from manifest.json)"
             )
         else:
-            display = value
+            display = (
+                "COMFORT_APP_CHANGELOG (Cytech Comfort app release notes)"
+                if value == _COMFORT_APP_CHANGELOG_PATH
+                else value
+            )
             if needle:
+                sections = (
+                    _version_sections(text)
+                    if value == _COMFORT_APP_CHANGELOG_PATH
+                    else _markdown_sections(text)
+                )
                 matches = [
                     section
-                    for section in _markdown_sections(text)
+                    for section in sections
                     if needle.casefold() in section.casefold()
                 ]
                 if not matches:
@@ -740,7 +808,7 @@ def read_cytech_docs(path: str, contains: str = "") -> str:
                         "\n".join(headings) if headings else "(no headings found)"
                     )
                     return redact(
-                        _doc_header(display, ref, note, truncated)
+                        _doc_header(display, ref, note, truncated, repo_path)
                         + f"No section of {value} matched that text. Sections "
                         f"available:\n{listing}"
                     )
@@ -748,7 +816,7 @@ def read_cytech_docs(path: str, contains: str = "") -> str:
 
         return redact(
             _clip_bytes(
-                _doc_header(display, ref, note, truncated) + text,
+                _doc_header(display, ref, note, truncated, repo_path) + text,
                 MAX_DOC_OUTPUT_BYTES,
             )
         )

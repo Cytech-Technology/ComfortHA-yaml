@@ -420,6 +420,60 @@ def test_read_config_changelog_rejects_bad_json(monkeypatch):
         tools.read_cytech_docs("CONFIG_CHANGELOG")
 
 
+COMFORT_APP_CHANGELOG = (
+    "# Changelog\n\n"
+    "## [1.1.0] 2026-11-22\n\n"
+    "### Added\n- Comfort Home Control MQTT and cclx parsing.\n\n"
+    "### Fixed\n- Button highlighting for pass through mode.\n\n"
+    "## [1.0.11] 2026-10-01\n\n"
+    "### Added\n- Live Alarm & Trouble Status reporting.\n"
+).encode()
+
+
+def test_read_comfort_app_changelog(monkeypatch):
+    http = bind_docs(monkeypatch, [FakeResponse(body=COMFORT_APP_CHANGELOG)])
+
+    out = tools.read_cytech_docs("COMFORT_APP_CHANGELOG")
+
+    assert http.calls[0][0] == (
+        "https://raw.githubusercontent.com/cytechtech/ucmpi4/"
+        "main/cytech_comfort_mqtt/CHANGELOG.md"
+    )
+    assert "COMFORT_APP_CHANGELOG (Cytech Comfort app release notes)" in out
+    assert "raw.githubusercontent.com/cytechtech/ucmpi4" in out
+    assert "1.1.0" in out
+    assert "1.0.11" in out
+    assert "at ref main" in out
+
+
+def test_read_comfort_app_changelog_filters_one_version(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=COMFORT_APP_CHANGELOG)])
+
+    out = tools.read_cytech_docs("COMFORT_APP_CHANGELOG", contains="1.1.0")
+
+    assert "Comfort Home Control MQTT" in out
+    assert "Live Alarm & Trouble Status" not in out
+    assert "## [1.0.11]" not in out
+
+
+def test_read_comfort_app_changelog_unknown_version_lists_sections(monkeypatch):
+    bind_docs(monkeypatch, [FakeResponse(body=COMFORT_APP_CHANGELOG)])
+
+    out = tools.read_cytech_docs("COMFORT_APP_CHANGELOG", contains="9.9.9")
+
+    assert "No section of COMFORT_APP_CHANGELOG matched" in out
+    assert "## [1.1.0] 2026-11-22" in out
+    assert "## [1.0.11] 2026-10-01" in out
+
+
+def test_docs_http_get_refuses_a_lookalike_comfort_repo():
+    with pytest.raises(ToolError, match="address refused"):
+        tools._http_get(
+            "https://raw.githubusercontent.com/cytechtech/ucmpi4evil/"
+            "main/cytech_comfort_mqtt/CHANGELOG.md"
+        )
+
+
 def test_read_docs_tag_404_falls_back_to_main(monkeypatch):
     http = bind_docs(
         monkeypatch, [FakeResponse(status=404), FakeResponse(body=DOC)]
