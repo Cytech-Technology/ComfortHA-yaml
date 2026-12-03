@@ -70,12 +70,32 @@ fi
 # CYTECH_SECRETS_TOKEN) must stay; clones cannot provision without them.
 if [ -f /config/.cytech_secrets ]; then
   cp -p /config/.cytech_secrets /tmp/.cytech_secrets.strip
-  awk '!/^CY_SMTP_(USER|PASS|RECIPIENT)=/' /tmp/.cytech_secrets.strip > /tmp/.cytech_secrets.new \
+  awk '!/^CY_SMTP_(USER|PASS|RECIPIENT)=/ && !/^CYTECH_AI_(TOKEN|PROVISION_KEY)=/' \
+    /tmp/.cytech_secrets.strip > /tmp/.cytech_secrets.new \
     && cat /tmp/.cytech_secrets.new > /config/.cytech_secrets
   rm -f /tmp/.cytech_secrets.strip /tmp/.cytech_secrets.new
   chmod 600 /config/.cytech_secrets
-  echo "Master alert-email credentials/recipient stripped from .cytech_secrets."
+  echo "Master alert-email credentials/recipient and AI token/key stripped from .cytech_secrets."
 fi
+# The AI Assistant enrollment is per-unit. A master that ever ran the
+# zero-touch install holds a live token -- cached in .cytech_secrets (stripped
+# above) and in the add-on options, plus its session data. A clone must
+# enroll its own token: sharing the master's would put every clone on one
+# credential and one quota, and revoking one unit would revoke them all.
+# Remove the App here; a clone installs it again from the store repository
+# only if its own owner presses Enable AI Assistant. The relay address is a
+# fleet payload default, so nothing image-side is needed; a
+# CYTECH_AI_RELAY_URL / CYTECH_AI_RELAY_IP override in .cytech_secrets is
+# fleet-wide and stays. The consent marker and status files are removed
+# below, so every clone ships with the assistant off.
+AI_SLUGS=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons \
+  | jq -r '.data.addons[]? | select(.slug | endswith("_cytech_ai_assistant")) | .slug')
+for AI_SLUG in $AI_SLUGS; do
+  [ -n "$AI_SLUG" ] || continue
+  echo "Uninstalling per-unit AI Assistant add-on ${AI_SLUG}..."
+  curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+       "http://supervisor/addons/${AI_SLUG}/uninstall" >/dev/null
+done
 # Stale copies of that file would otherwise carry the same values past the strip.
 rm -f /config/.cytech_secrets.bak_*
 # Owner identity the alert mailer falls back to; a clone must wait for its own
@@ -87,6 +107,16 @@ rm -f /config/.cytech_register_popup
 rm -f /config/cytech_alerts.log
 rm -f /config/cytech_update.log
 rm -f /config/.cytech_email_activation_armed
+# v62: AI Assistant consent and status are per-unit. Ship every clone off
+# (the owner opts in from Config Files) and without the master's status
+# text, one-time offer marker, pending-registration address or the button's
+# email handoff file -- the last two hold the owner's email in clear.
+rm -f /config/.cytech_ai_enabled
+rm -f /config/.cytech_ai_result
+rm -f /config/.cytech_ai_offer_shown
+rm -f /config/.cytech_ai_owner_email_request
+rm -f /config/.cytech_register_pending
+rm -f /config/cytech_ai.log
 # The restore-state cache still carries input_text.cytech_alert_recipient.
 rm -f /config/.storage/core.restore_state
 

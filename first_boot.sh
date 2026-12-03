@@ -424,6 +424,54 @@ ver_newer() {
   return 1
 }
 
+# Show only the release-note sections newer than the version this unit is on,
+# so an update message does not repeat changes the owner already has. The
+# manifest keeps the full cumulative history; this filters the display and
+# drops the old "This update includes everything from ..." linking sentence.
+changelog_since() {
+  python3 - "$1" "$2" <<'PY'
+import re
+import sys
+
+text = sys.argv[1]
+local = sys.argv[2].strip().lower()
+
+
+def key(value):
+    match = re.fullmatch(r"(\d+)([a-z]*)", value.strip().lower())
+    return (int(match.group(1)), match.group(2)) if match else (0, "")
+
+
+def newer(version, baseline):
+    number, suffix = key(version)
+    base_number, base_suffix = key(baseline)
+    if number != base_number:
+        return number > base_number
+    if suffix == base_suffix:
+        return False
+    if suffix == "":
+        return True
+    if base_suffix == "":
+        return False
+    return suffix > base_suffix
+
+
+sections = []
+for part in re.split(r"(?=New in v\d{1,4}[a-z]?:)", text):
+    match = re.match(r"New in v(\d{1,4}[a-z]?):", part)
+    if not match or not newer(match.group(1), local):
+        continue
+    part = re.sub(
+        r"\s*This update includes everything from[^:]*:\s*", " ", part
+    )
+    part = " ".join(part.split())
+    if part:
+        sections.append(part)
+
+print("\n\n".join(sections) if sections else text)
+PY
+}
+
 # Silently skips if offline or CYTECH_MANIFEST_URL is unset.
 check_and_apply_updates() {
   [ -z "${CYTECH_MANIFEST_URL}" ] && return 0
@@ -446,6 +494,7 @@ check_and_apply_updates() {
   fi
 
   CHANGELOG=$(echo "$MANIFEST" | jq -r '.changelog // "No details available"')
+  CHANGELOG=$(changelog_since "$CHANGELOG" "$LOCAL_VER")
 
   # Every update overwrites packages/cytech.yaml unconditionally (no merge,
   # no backup) so that warning always applies. Beyond that, a manifest can
@@ -1933,6 +1982,416 @@ else:
 PYEOF
 }
 
+# v62: Cytech AI Assistant setup (install, enroll, configure, start).
+#
+# Consent is the owner's: the dashboard's Enable AI Assistant button runs
+# cytech_ai_enable.sh, which writes the non-secret marker
+# /config/.cytech_ai_enabled before doing anything else. Without that marker
+# (or a legacy test opt-in -- CYTECH_AI_PROVISION_KEY or a cached
+# CYTECH_AI_TOKEN in .cytech_secrets) this function is a silent no-op, so
+# shipping the capability in a fleet update does not install anything on a
+# system whose owner did not ask. CYTECH_AI_RELAY_URL is an override, not a
+# consent signal: the relay address is a payload default.
+#
+# The relay address is a fleet-wide payload default below, not a per-image
+# secret: updates can move every unit to a new relay. The relay authorises
+# this unit by its Tailscale identity (tag:customer, online, hostname equal
+# to /config/device_id.txt), so no provisioning key is stored on the unit.
+#
+# Flow: find the add-on in the store (adding the ComfortHA-yaml repository
+# if needed), install it, obtain a token -- the token already in the add-on
+# options or the cached CYTECH_AI_TOKEN, and only then enroll. Enrollment
+# runs cytech_ai_enroll.py inside the Advanced SSH add-on (Core itself has
+# no Docker access and the Tailscale add-on runs userspace networking); the
+# relay verifies the unit's identity, so the fleet provisioning key never
+# touches the device. A CYTECH_AI_PROVISION_KEY test override falls back to
+# direct POST /api/enroll. Then write the add-on options and start it.
+# Installing and starting are idempotent; a failure at any step leaves the
+# unit usable and the next boot retries.
+#
+# Owner-facing progress is written to /config/.cytech_ai_result as
+# {ts,status,message} for the dashboard card; the messages never contain a
+# token or a key.
+#
+# The whole flow is Python so no secret ever appears in a shell command line:
+# first_boot runs under `set -x`, and a shell variable holding the token or
+# the provisioning key would land in /config/deployment_debug.log. The
+# heredoc body is not traced, Python prints only status and token prefixes,
+# and .cytech_secrets is rewritten atomically with mode 600.
+#
+# CYTECH_AI_PROXY_URL / CYTECH_AI_MODEL are optional overrides in the same
+# file; the defaults match the add-on's store configuration.
+ensure_ai_assistant() {
+  if [ ! -f /config/.cytech_ai_enabled ] && \
+     ! grep -Eq '^CYTECH_AI_(PROVISION_KEY|TOKEN)=.' /config/.cytech_secrets 2>/dev/null; then
+    return 0
+  fi
+  python3 - << 'PYEOF_AI'
+import json
+import os
+import shlex
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+SUPERVISOR = os.environ.get("CYTECH_SUPERVISOR_URL", "http://supervisor").rstrip("/")
+PROXY = (os.environ.get("CYTECH_AI_PROXY_URL") or "https://ai.cytech.biz").rstrip("/")
+MODEL = os.environ.get("CYTECH_AI_MODEL") or "claude-sonnet-5-5"
+SECRETS = os.environ.get("CYTECH_AI_SECRETS_FILE", "/config/.cytech_secrets")
+DEVICE_FILE = os.environ.get("CYTECH_AI_DEVICE_FILE", "/config/device_id.txt")
+SSH_KEY = os.environ.get("CYTECH_SSH_KEY", "/config/.ssh/id_rsa")
+SSH_HOST = os.environ.get("CYTECH_SSH_HOST", "a0d7b954-ssh")
+ENROLL_HELPER = os.environ.get("CYTECH_AI_ENROLL_HELPER", "/config/cytech_ai_enroll.py")
+RESULT_FILE = os.environ.get("CYTECH_AI_RESULT_FILE", "/config/.cytech_ai_result")
+# Fleet relay defaults. These are not secrets and are the same on every unit;
+# a later fleet update can point them at the production relay VPS. The
+# _DEFAULT env names exist so the offline harness can disable the defaults
+# and exercise the no-opt-in path; nothing sets them on a real unit.
+RELAY_DEFAULT_URL = os.environ.get(
+    "CYTECH_AI_RELAY_URL_DEFAULT", "https://ems.tailad4a00.ts.net:8443"
+)
+RELAY_DEFAULT_IP = os.environ.get("CYTECH_AI_RELAY_IP_DEFAULT", "100.71.102.22")
+REPO = "https://github.com/Cytech-Technology/ComfortHA-yaml"
+SUFFIX = "_cytech_ai_assistant"
+KNOWN_MODELS = ("claude-sonnet-5-5", "claude-haiku-4-5")
+
+
+def log(message):
+    print("AI Assistant: " + message, flush=True)
+
+
+def result(status, message):
+    """Dashboard status for the owner; never contains a secret."""
+    try:
+        with open(RESULT_FILE, "w", encoding="utf-8") as handle:
+            json.dump({"ts": int(time.time()), "status": status,
+                       "message": message}, handle)
+        os.chmod(RESULT_FILE, 0o600)
+    except OSError:
+        pass
+
+
+def read_kv():
+    values = {}
+    try:
+        with open(SECRETS, encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                values[key] = value
+    except OSError as exc:
+        log("cannot read %s (%s) -- skipping" % (SECRETS, type(exc).__name__))
+        return None
+    return values
+
+
+def write_kv(key, value):
+    """Atomically set one KEY=VALUE line; never prints the value."""
+    try:
+        with open(SECRETS, encoding="utf-8") as handle:
+            lines = handle.readlines()
+        found = False
+        output = []
+        for line in lines:
+            if line.strip().startswith(key + "="):
+                output.append("%s=%s\n" % (key, value))
+                found = True
+            else:
+                output.append(line)
+        if not found:
+            output.append("%s=%s\n" % (key, value))
+        temporary = SECRETS + ".ai_tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            handle.writelines(output)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, SECRETS)
+        return True
+    except OSError as exc:
+        log("cannot cache the token in %s (%s)" % (SECRETS, type(exc).__name__))
+        return False
+
+
+def supervisor(method, path, payload=None, timeout=60):
+    headers = {"Authorization": "Bearer " + os.environ.get("SUPERVISOR_TOKEN", "")}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        SUPERVISOR + path, data=data, headers=headers, method=method
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        body = response.read()
+    return json.loads(body.decode("utf-8", "replace")) if body else {}
+
+
+def supervisor_ok(method, path, payload=None, timeout=60):
+    try:
+        return supervisor(method, path, payload, timeout)
+    except urllib.error.HTTPError as exc:
+        log("%s %s failed (HTTP %d)" % (method, path, exc.code))
+    except Exception as exc:
+        log("%s %s failed (%s)" % (method, path, type(exc).__name__))
+    return None
+
+
+def find_slug():
+    listing = supervisor_ok("GET", "/store/addons", timeout=30)
+    if not listing:
+        return None
+    # Supervisor wraps REST payloads in "data"; accept the flat shape too so
+    # the offline harness and any older Supervisor keep working.
+    addons = listing.get("addons")
+    if addons is None:
+        addons = (listing.get("data") or {}).get("addons") or []
+    for addon in addons:
+        slug = str(addon.get("slug", ""))
+        if slug.endswith(SUFFIX):
+            return slug
+    return None
+
+
+def read_device_id():
+    try:
+        with open(DEVICE_FILE, encoding="utf-8") as handle:
+            value = handle.read().strip()
+    except OSError:
+        return ""
+    if not value or value == "Initializing Secure Link...":
+        return ""
+    return value
+
+
+def enroll(key, device_id):
+    request = urllib.request.Request(
+        PROXY + "/api/enroll",
+        data=json.dumps({"device_id": device_id}).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-cytech-provisioning-key": key,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            result = json.loads(response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        log("enrollment failed (HTTP %d) -- will retry next boot" % exc.code)
+        return None
+    except Exception as exc:
+        log("enrollment failed (%s) -- will retry next boot" % type(exc).__name__)
+        return None
+    return result if isinstance(result, dict) else None
+
+
+def enroll_via_relay(relay_url, relay_ip):
+    """Run the relay helper inside the SSH add-on; its output carries no secret.
+
+    The relay address is a fleet-wide default, not a secret, so it travels in
+    the remote command line. The helper prefers an override in
+    .cytech_secrets and falls back to these environment values.
+    """
+    remote = "CYTECH_AI_RELAY_URL=%s%s python3 %s" % (
+        shlex.quote(relay_url),
+        (" CYTECH_AI_RELAY_IP=" + shlex.quote(relay_ip)) if relay_ip else "",
+        ENROLL_HELPER,
+    )
+    command = [
+        "ssh", "-i", SSH_KEY, "-o", "StrictHostKeyChecking=no",
+        "-o", "ConnectTimeout=10", "root@" + SSH_HOST, remote,
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=300,
+            text=True,
+        )
+    except Exception as exc:
+        log("relay helper could not run (%s)" % type(exc).__name__)
+        return False
+    for line in (result.stdout or "").splitlines():
+        log("relay: " + line[:200])
+    if result.returncode != 0:
+        log("relay helper exited %s" % result.returncode)
+        return False
+    return True
+
+
+def main():
+    values = read_kv()
+    if values is None:
+        result("error", "The AI Assistant could not read this system's settings. Setup will retry automatically.")
+        return
+    key = values.get("CYTECH_AI_PROVISION_KEY", "").strip()
+    cached = values.get("CYTECH_AI_TOKEN", "").strip()
+    relay_url = values.get("CYTECH_AI_RELAY_URL", "").strip() or RELAY_DEFAULT_URL
+    relay_ip = values.get("CYTECH_AI_RELAY_IP", "").strip() or RELAY_DEFAULT_IP
+    if not key and not cached and not relay_url:
+        return
+    device_id = read_device_id()
+    if not device_id:
+        log("device_id is not ready -- skipping this pass")
+        result("waiting", "Waiting for this system to finish connecting to Cytech. Setup will retry automatically.")
+        return
+
+    result("working", "Setting up the Cytech AI Assistant. This can take a few minutes.")
+
+    slug = find_slug()
+    if slug is None:
+        supervisor_ok(
+            "POST", "/store/repositories", {"repository": REPO}, timeout=60
+        )
+        for _ in range(30):
+            time.sleep(5)
+            slug = find_slug()
+            if slug:
+                break
+    if not slug:
+        log("add-on is not in the store yet -- will retry next boot")
+        result("error", "The AI Assistant is not available in the add-on store yet. Setup will retry automatically.")
+        return
+
+    info = supervisor_ok("GET", "/addons/%s/info" % slug, timeout=30)
+    # /addons/<slug>/info answers 200 for store add-ons too: an uninstalled
+    # one has state "unknown" and version null, an installed one carries its
+    # version and a real state. There is no "installed" key in the payload
+    # (checked live on Supervisor 2026.11), so version is the reliable test.
+    installed = bool(((info or {}).get("data") or {}).get("version"))
+    if not installed:
+        log("installing %s" % slug)
+        if supervisor_ok(
+            "POST", "/store/addons/%s/install" % slug, timeout=1200
+        ) is None:
+            log("install did not complete -- will retry next boot")
+            result("error", "The AI Assistant could not be installed yet. Setup will retry automatically.")
+            return
+        # Supervisor can return from the install call before the add-on
+        # reports installed (the Docker build runs as a Supervisor job), so
+        # keep polling for up to 10 minutes -- a first build on a unit with a
+        # slow mirror routinely passed the old 2-minute window and the whole
+        # pass then deferred enrollment to the next boot for no reason.
+        for attempt in range(120):
+            info = supervisor_ok("GET", "/addons/%s/info" % slug, timeout=30)
+            if ((info or {}).get("data") or {}).get("version"):
+                break
+            if attempt and attempt % 12 == 0:
+                log("still installing %s -- waiting" % slug)
+            time.sleep(5)
+        else:
+            log("install did not finish -- will retry next boot")
+            result("error", "The AI Assistant is still installing. Setup will retry automatically.")
+            return
+
+    options = info.get("data", {}).get("options") or {} if info else {}
+    token = str(options.get("installation_token") or "").strip() or cached
+    if not token:
+        if relay_url:
+            log("enrolling %s via the Cytech relay" % device_id)
+            if enroll_via_relay(relay_url, relay_ip):
+                values = read_kv() or values
+                cached = values.get("CYTECH_AI_TOKEN", "").strip()
+                token = cached
+            if not token:
+                log("relay enrollment did not produce a token")
+        if not token and key:
+            if relay_url:
+                log("falling back to direct enrollment")
+            log("enrolling %s" % device_id)
+            enrollment = enroll(key, device_id)
+            if enrollment is None:
+                result("error", "The Cytech AI Assistant could not reach the Cytech service yet. Setup will retry automatically.")
+                return
+            token = str(enrollment.get("token") or "").strip()
+            prefix = str(enrollment.get("prefix") or "")
+            if not token:
+                log("enrollment response did not contain a token -- will retry next boot")
+                result("error", "The Cytech AI Assistant could not finish signing in. Setup will retry automatically.")
+                return
+            if write_kv("CYTECH_AI_TOKEN", token):
+                log("enrolled (prefix %s)" % prefix)
+            else:
+                log("enrolled (prefix %s), but the token could not be cached" % prefix)
+        if not token:
+            log("no enrollment path succeeded -- will retry next boot")
+            result("error", "The Cytech AI Assistant could not reach the Cytech service yet. Setup will retry automatically.")
+            return
+    else:
+        if token != cached:
+            write_kv("CYTECH_AI_TOKEN", token)
+        log("already has a token")
+
+    model = MODEL if MODEL in KNOWN_MODELS else "claude-sonnet-5-5"
+    payload = {
+        "options": {
+            "proxy_url": PROXY,
+            "installation_token": token,
+            "model": model,
+        },
+        "ingress_panel": True,
+    }
+    if supervisor_ok("POST", "/addons/%s/options" % slug, payload) is None:
+        # Older Supervisors may not accept ingress_panel at the top level;
+        # the add-on still works, it just does not appear in the sidebar.
+        payload.pop("ingress_panel", None)
+        if supervisor_ok("POST", "/addons/%s/options" % slug, payload) is None:
+            log("could not save the add-on options -- will retry next boot")
+            result("error", "The AI Assistant could not be configured yet. Setup will retry automatically.")
+            return
+    if supervisor_ok("POST", "/addons/%s/start" % slug, timeout=120) is None:
+        log("could not start the add-on -- will retry next boot")
+        result("error", "The AI Assistant could not be started yet. Setup will retry automatically.")
+        return
+    log("ready (%s)" % slug)
+    result("ready", "The Cytech AI Assistant is ready. Open it from the sidebar.")
+
+
+try:
+    main()
+except Exception as exc:
+    log("unexpected error (%s) -- will retry next boot" % type(exc).__name__)
+    result("error", "The AI Assistant setup ran into a problem. Setup will retry automatically.")
+PYEOF_AI
+}
+
+# v62: finish a registration that the AI Assistant enable flow requested but
+# could not complete. cytech_ai_enable.sh parks the address in
+# /config/.cytech_register_pending (mode 600) when it runs before the SMTP
+# credentials have been fetched; this runs on every maintenance pass and
+# completes the job once they exist. The .cytech_registered marker makes it
+# idempotent: if a successful registration restarted Core before the pending
+# file was cleared, the next pass sees the address already on file and just
+# removes the file -- no second mail, no second popup.
+retry_pending_registration() {
+  local PENDING=/config/.cytech_register_pending
+  local EMAIL REGISTERED
+  [ -s "$PENDING" ] || return 0
+  EMAIL=$(tr -d '\r\n' < "$PENDING" 2>/dev/null)
+  case "$EMAIL" in
+    *@*.*) ;;
+    *) rm -f "$PENDING"; return 0 ;;
+  esac
+  REGISTERED=$(cat /config/.cytech_registered 2>/dev/null | tr -d '\r\n')
+  if [ "$REGISTERED" = "$EMAIL" ]; then
+    rm -f "$PENDING"
+    return 0
+  fi
+  grep -q '^CY_SMTP_USER=.' /config/.cytech_secrets 2>/dev/null || return 0
+  grep -q '^CY_SMTP_PASS=.' /config/.cytech_secrets 2>/dev/null || return 0
+  echo "Registration is pending from the AI Assistant enable -- retrying now."
+  if bash /config/cytech_register_email.sh "$EMAIL"; then
+    rm -f "$PENDING"
+    echo "Pending registration completed."
+  else
+    echo "Pending registration did not complete -- will retry on the next pass."
+  fi
+}
+
 # v55: pre-token units cannot fetch their SMTP credentials on their own --
 # CYTECH_SECRETS_TOKEN was only added to images from 2026-09-06 onward, and
 # without it every Register press ends in "not configured" forever. The fix is
@@ -2350,6 +2809,17 @@ start_tailscale_addon() {
 # space-separated (checked one ID per line with grep -Fqx).
 KNOWN_BAKED_TAILSCALE_IDS="ncW1AjYbye11CNTRL"
 
+# 0. AI-only pass — the dashboard's Enable AI Assistant button runs first_boot
+# with this argument through cytech_ai_enable.sh. A full maintenance pass
+# would also check for fleet updates, and an update landing mid-enable would
+# restart Core and cut the enrollment off; this mode does exactly the AI step
+# and nothing else. The consent gate lives inside ensure_ai_assistant.
+if [ "${1:-}" = "--ai-only" ]; then
+  echo "AI-only pass requested by the dashboard."
+  ensure_ai_assistant
+  exit 0
+fi
+
 # 1. Maintenance mode — already provisioned, just run health checks
 if [ -f /config/.zero_touch_completed ]; then
   # .reset_cycle_active still guards against this branch's dashboard/DNS
@@ -2411,6 +2881,7 @@ if [ -f /config/.zero_touch_completed ]; then
     ensure_comfort_alarm_template
     ensure_smtp_credential
     ensure_email_secrets
+    retry_pending_registration
 
     TS_STATE=$(tailscale_backend_state)
 
@@ -2505,6 +2976,10 @@ if [ -f /config/.zero_touch_completed ]; then
   if [ "${REPROVISIONING:-0}" = "1" ]; then
     echo "Falling through to fresh provisioning."
   else
+    # Retry point for an enrollment/install that did not finish on the
+    # provisioning boot (offline, store hiccup). No-op unless this unit opted
+    # in: the owner's Enable marker, or a test-only key/token.
+    ensure_ai_assistant
     remove_scratch_images
     exit 0
   fi
@@ -2646,6 +3121,11 @@ if [ -n "$ACTUAL_HOSTNAME" ]; then
     mkdir -p /config/www
     curl -s "https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=https://${ACTUAL_FULL_DNS}&margin=10" \
          -o /config/www/remote_access_qr.png
+
+    # Zero-touch AI Assistant install/enrollment, before finish_firstboot
+    # stops Core. No-op unless this unit opted in: the owner's Enable marker,
+    # or a test-only key/token.
+    ensure_ai_assistant
 
     cat > /config/finish_firstboot.sh << 'FINISH_EOF'
 #!/bin/bash

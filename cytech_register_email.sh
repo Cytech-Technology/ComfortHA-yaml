@@ -35,6 +35,8 @@
 #
 # Usage: bash /config/cytech_register_email.sh '<email>'
 #        bash /config/cytech_register_email.sh '<email>' --dry-run
+#        bash /config/cytech_register_email.sh            # dashboard button:
+#               reads the address cytech_owner_email_save.sh saved
 #
 # --dry-run validates and prints the plan but writes/sends nothing (used for
 # pre-deployment testing). This script never prints a credential value.
@@ -46,8 +48,21 @@
 # once at provisioning; never in this repo), and any failure here
 # (missing config, offline, endpoint error) never affects the owner-facing
 # outcome of the Register press.
-EMAIL="$1"
-DRY="$2"
+EMAIL="${1:-}"
+DRY="${2:-}"
+REQUEST=/config/.cytech_ai_owner_email_request
+if [ -f "$REQUEST" ]; then
+  # One-shot handoff from the dashboard button: the long-running shell_command
+  # behind this script is static so it can detach, and therefore cannot carry
+  # the address (packages/cytech.yaml and cytech_owner_email_save.sh explain
+  # why). Consume the file even when an explicit argument is present, so a
+  # stale address cannot outlive the press that wrote it.
+  REQUEST_EMAIL=$(cat "$REQUEST" 2>/dev/null | tr -d '\r\n')
+  rm -f "$REQUEST"
+  if [ -z "$EMAIL" ]; then
+    EMAIL="$REQUEST_EMAIL"
+  fi
+fi
 
 # The actual work is a single python run so the secrets file is edited
 # atomically and the mail goes out with a properly-framed message. Bash then
@@ -55,11 +70,13 @@ DRY="$2"
 # actually changed) AFTER the mail + state are persisted -- never after a
 # restart, which would kill this script mid-flight.
 OUT=$(python3 - "$EMAIL" "$DRY" << 'PYEOF' 2>&1
+import json
 import os
 import re
 import sys
 import smtplib
 import time
+import urllib.request
 from email.message import EmailMessage
 
 EMAIL = sys.argv[1].strip()
@@ -137,6 +154,32 @@ if DRY:
 if existing == EMAIL:
     outcome('OK', 'Already registered -- alert emails go to %s' % EMAIL)
 
+# v62: what the owner's confirmation shows about the software on this unit.
+# Config files version is the fleet payload (.cytech_version); Comfort app
+# version comes from Supervisor, which holds the authoritative installed
+# version (a repository tag can be newer than what is actually running).
+# A failed lookup never blocks registration -- the field just reads unknown.
+FW = ''
+if os.path.exists('/config/.cytech_version'):
+    with open('/config/.cytech_version') as f:
+        FW = f.read().strip()
+
+COMFORT_APP = ''
+try:
+    SUPERVISOR_TOKEN = os.environ.get('SUPERVISOR_TOKEN', '')
+    if SUPERVISOR_TOKEN:
+        req = urllib.request.Request(
+            'http://supervisor/addons',
+            headers={'Authorization': 'Bearer ' + SUPERVISOR_TOKEN})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            ADDONS = json.load(resp).get('data', {}).get('addons', [])
+        COMFORT_APP = ', '.join(
+            str(a.get('version') or '') for a in ADDONS
+            if str(a.get('slug') or '').endswith('_cytech_comfort_mqtt')
+            and a.get('version'))
+except Exception:
+    COMFORT_APP = ''
+
 # 1. update CY_SMTP_RECIPIENT in the secrets file, atomically, only if changed
 new_lines = []
 found = False
@@ -180,12 +223,16 @@ msg['Cc'] = 'support@cytech.biz'
 msg['Subject'] = 'Cytech alert email confirmation: %s' % (UNIT or 'unknown-unit')
 msg.set_content(
     'This is an automated confirmation from a Cytech system.\n'
-    'System:      %s\n\n'
+    'System: %s\n'
+    'Config files version: %s\n'
+    'Comfort app version: %s\n\n'
     'Alert emails from this system (e.g. SD card trouble, restart loops) '
     'will be sent to:\n'
     '%s\n\n'
     'If you are not the owner of this system, no action is needed -- you can '
-    'ignore this message.' % (UNIT or 'unknown-unit', EMAIL))
+    'ignore this message.' % (
+        UNIT or 'unknown-unit', FW or 'unknown', COMFORT_APP or 'unknown',
+        EMAIL))
 
 send_err = None
 for attempt in (1, 2):
@@ -209,7 +256,8 @@ with open(REG, 'w') as f:
     f.write(EMAIL)
 os.chmod(REG, 0o600)
 
-print('MAIL-SENT recipient=%s secrets_changed=%s' % (EMAIL, SECRETS_CHANGED))
+print('MAIL-SENT recipient=%s secrets_changed=%s config=%s comfort_app=%s'
+      % (EMAIL, SECRETS_CHANGED, FW or '?', COMFORT_APP or '?'))
 
 # 4. best-effort fleet registration log (a running count of registered units
 # in a Google Sheet, via an Apps Script web app). Never blocks or fails the
@@ -221,14 +269,9 @@ SHEETS_URL = VALUES.get('CY_SHEETS_WEBHOOK_URL')
 SHEETS_SECRET = VALUES.get('CY_SHEETS_SECRET')
 if SHEETS_URL and SHEETS_SECRET:
     try:
-        import json
-        import urllib.request
-        FW = ''
-        if os.path.exists('/config/.cytech_version'):
-            with open('/config/.cytech_version') as f:
-                FW = f.read().strip()
         payload = json.dumps({
-            'secret': SHEETS_SECRET, 'unit': UNIT, 'email': EMAIL, 'version': FW,
+            'secret': SHEETS_SECRET, 'unit': UNIT, 'email': EMAIL,
+            'version': FW, 'comfort_app': COMFORT_APP,
         }).encode('utf-8')
         req = urllib.request.Request(
             SHEETS_URL, data=payload, method='POST',

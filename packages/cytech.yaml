@@ -179,9 +179,33 @@ shell_command:
   cytech_check_eth: "nohup bash /config/cytech_check_eth.sh </dev/null >> /config/cytech_update.log 2>&1 &"
   cytech_check_sdcard: "nohup bash /config/cytech_check_sdcard.sh </dev/null >> /config/cytech_sd.log 2>&1 &"
   cytech_canary: "nohup bash /config/cytech_canary.sh </dev/null >> /config/cytech_sd.log 2>&1 &"
-  # v37: receives the email via service-call data (shell_command argument
-  # substitution), passed along by the cytech_register_email automation.
-  cytech_register_email: "nohup bash /config/cytech_register_email.sh '{{ email }}' </dev/null >> /config/cytech_update.log 2>&1 &"
+  # v62: the long-running command lines are deliberately STATIC (no {{ ... }}).
+  # HA runs a templated shell_command through shlex.split with shell=False, so
+  # `&`, `>>` and `</dev/null` become literal arguments: the script runs in the
+  # foreground inside the 60 s shell_command timeout, which killed a real
+  # Enable mid-install and left its lock behind. With no template HA uses
+  # /bin/sh -c, the redirections and `&` work, and the button returns at once.
+  #
+  # The address still has to reach the scripts, and they cannot read
+  # input_text.cytech_alert_recipient themselves: the Core-to-Supervisor
+  # /core/api proxy answers 401 (measured on cytech.local 2026-12-02). So the
+  # buttons call the quick cytech_save_owner_email below first -- templated is
+  # fine there, it finishes in milliseconds -- which validates the address and
+  # writes /config/.cytech_ai_owner_email_request; the detached script behind
+  # the button consumes and deletes that file.
+  #
+  # v37: Register sends a confirmation to the owner (Cytech on copy) and
+  # stores the address.
+  cytech_save_owner_email: "bash /config/cytech_owner_email_save.sh '{{ email }}'"
+  cytech_register_email: "nohup bash /config/cytech_register_email.sh </dev/null >> /config/cytech_update.log 2>&1 &"
+  # v62: owner-initiated AI Assistant enable/disable (cytech_ai_enable.sh).
+  # Enable writes the consent marker, registers this system with Cytech using
+  # the same address, and runs the AI-only first_boot pass; Disable removes
+  # the marker, stops the App and forgets the cached token.
+  cytech_ai_enable: "nohup bash /config/cytech_ai_enable.sh </dev/null >> /config/cytech_ai.log 2>&1 &"
+  cytech_ai_disable: "nohup bash /config/cytech_ai_enable.sh --disable </dev/null >> /config/cytech_ai.log 2>&1 &"
+  # v62: drops the one-time offer marker after the notification below is shown.
+  cytech_ai_offer_shown: "touch /config/.cytech_ai_offer_shown"
   # v48a: alert mail is sent by the fleet's own sender instead of HA's smtp
   # notify platforms (see the note at the bottom of this file). ONE command per
   # alert kind, each with a fixed argument -- the kind is a device-side
@@ -234,9 +258,67 @@ template:
       unique_id: cytech_register_email_button
       icon: mdi:account-sync-outline
       press:
-        - service: shell_command.cytech_register_email
-          data:
+        # v62: same shell-injection boundary as the AI Enable button below --
+        # only characters valid in an email address may reach the templated
+        # shell_command line. An empty or invalid entry gets a popup instead.
+        - variables:
             email: "{{ states('input_text.cytech_alert_recipient') | trim }}"
+        - if:
+            - condition: template
+              value_template: >-
+                {{ email is match('^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}$') }}
+          then:
+            # Hand the validated address over first: the static command below
+            # cannot carry it (see the shell_command note above).
+            - service: shell_command.cytech_save_owner_email
+              data:
+                email: "{{ email }}"
+            - service: shell_command.cytech_register_email
+          else:
+            - service: persistent_notification.create
+              data:
+                title: "Cytech alert email"
+                message: >-
+                  Enter a valid email address in My Email for Alerts, then press
+                  Register with Cytech again.
+                notification_id: cytech_register_result
+  # v62: Enable runs the AI setup AND registers the system with Cytech using
+  # the same address, so one press covers both. The email-format guard is a
+  # shell-injection boundary, not just validation: only characters valid in
+  # an address may reach the templated shell_command line. An empty or
+  # invalid entry gets a popup instead of being passed through.
+  - button:
+      name: "Cytech AI Assistant Enable"
+      unique_id: cytech_ai_assistant_enable_button
+      icon: mdi:robot-happy-outline
+      press:
+        - variables:
+            email: "{{ states('input_text.cytech_alert_recipient') | trim }}"
+        - if:
+            - condition: template
+              value_template: >-
+                {{ email is match('^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}$') }}
+          then:
+            # Hand the validated address over first: the static command below
+            # cannot carry it (see the shell_command note above).
+            - service: shell_command.cytech_save_owner_email
+              data:
+                email: "{{ email }}"
+            - service: shell_command.cytech_ai_enable
+          else:
+            - service: persistent_notification.create
+              data:
+                title: "Cytech AI Assistant"
+                message: >-
+                  Enter your email address in My Email for Alerts, then press
+                  Enable AI Assistant again.
+                notification_id: cytech_ai_result
+  - button:
+      name: "Cytech AI Assistant Disable"
+      unique_id: cytech_ai_assistant_disable_button
+      icon: mdi:robot-off-outline
+      press:
+        - service: shell_command.cytech_ai_disable
   # v52a: the update gate's single source of truth -- "the storage card
   # already shows trouble". ORs the four trouble signals so the gate and its
   # warning text can never disagree about what counts. device_class: problem
@@ -485,6 +567,38 @@ command_line:
       unique_id: cytech_owner_email_sensor
       command: "cat /config/.cytech_registered 2>/dev/null | tr -d '\n'"
       scan_interval: 600
+  # v62: owner-facing AI Assistant status. cytech_ai_enable.sh and
+  # first_boot.sh write {ts,status,message}; the Config Files card shows the
+  # message, so the owner can see what the one press is doing (and why it
+  # could not finish) without opening logs.
+  - sensor:
+      name: "Cytech AI Assistant Result"
+      unique_id: cytech_ai_assistant_result_sensor
+      # The state is the status word (the dashboard's conditional card and its
+      # emoji read it directly); the timestamp is an attribute for debugging.
+      command: "cat /config/.cytech_ai_result 2>/dev/null || echo '{}'"
+      value_template: "{{ value_json.status | default('') }}"
+      json_attributes:
+        - ts
+        - message
+      scan_interval: 10
+  # v62: consent marker and one-time offer marker. File-backed rather than an
+  # input_boolean so the truth survives updates, restarts and cloning, and
+  # reset.sh can ship every clone unenrolled by deleting the files.
+  - binary_sensor:
+      name: "Cytech AI Assistant Enabled"
+      unique_id: cytech_ai_assistant_enabled_sensor
+      command: "test -f /config/.cytech_ai_enabled && echo 'on' || echo 'off'"
+      payload_on: "on"
+      payload_off: "off"
+      scan_interval: 60
+  - binary_sensor:
+      name: "Cytech AI Offer Shown"
+      unique_id: cytech_ai_offer_shown_sensor
+      command: "test -f /config/.cytech_ai_offer_shown && echo 'on' || echo 'off'"
+      payload_on: "on"
+      payload_off: "off"
+      scan_interval: 3600
 
 automation:
   # v42: runtime config health check. The boot-time check in first_boot.sh
@@ -570,6 +684,85 @@ automation:
           message: "{{ state_attr('sensor.cytech_register_popup', 'message') }}"
           notification_id: cytech_register_result
       - service: shell_command.cytech_clear_register_popup
+
+  # v62: one-time offer of the AI Assistant. The card on the Config Files page
+  # is the always-available way in; this notification reaches an owner who
+  # never opens that page. The marker file makes it once per unit -- reset.sh
+  # clears it so each golden-image clone offers it once to its own owner. The
+  # 10 s delay lets the command_line entities take their first reading; if
+  # either is still unknown the offer waits for the next start rather than
+  # risk repeating itself.
+  - id: cytech_ai_offer
+    alias: "Cytech: Offer AI Assistant once"
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    action:
+      - delay: "00:00:10"
+      - condition: template
+        value_template: "{{ states('binary_sensor.cytech_ai_offer_shown') not in ['on', 'unknown', 'unavailable'] }}"
+      - condition: template
+        value_template: "{{ not is_state('binary_sensor.cytech_ai_assistant_enabled', 'on') }}"
+      - service: persistent_notification.create
+        data:
+          title: "Cytech AI Assistant is available"
+          message: >-
+            Open the Config Files page and, in the Cytech AI Assistant card,
+            enter your email and press Enable. It can answer questions about
+            this system's Comfort alarm, zones and Home Assistant setup.
+            Enabling it also registers this system with Cytech.
+          notification_id: cytech_ai_offer
+      - service: shell_command.cytech_ai_offer_shown
+
+  # v62: a newer AI Assistant app version is in the App store. The app is
+  # rebuilt on the unit from the Cytech repository, so it is never updated
+  # silently -- this alert tells the owner to press Update on the App page.
+  # The update entity exists only while the app is installed, and the enabled
+  # condition keeps the alert quiet after the owner presses Disable. The start
+  # trigger repeats the reminder after a restart: an update that is already
+  # offered does not change state again, so the state trigger alone could miss
+  # a unit that upgraded to this payload while an update was already waiting.
+  - id: cytech_ai_update_available
+    alias: "Cytech: AI Assistant update available"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: update.cytech_ai_assistant_update
+        to: "on"
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: update.cytech_ai_assistant_update
+        state: "on"
+      - condition: state
+        entity_id: binary_sensor.cytech_ai_assistant_enabled
+        state: "on"
+    action:
+      - service: persistent_notification.create
+        data:
+          title: "Cytech AI Assistant update available"
+          message: >-
+            A newer version of the Cytech AI Assistant is available
+            (installed {{ state_attr('update.cytech_ai_assistant_update',
+            'installed_version') | default('unknown') }}, latest
+            {{ state_attr('update.cytech_ai_assistant_update',
+            'latest_version') | default('unknown') }}). Open Settings > Apps >
+            Cytech AI Assistant and press Update.
+          notification_id: cytech_ai_assistant_update
+
+  - id: cytech_ai_update_done
+    alias: "Cytech: Clear the AI Assistant update alert"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: update.cytech_ai_assistant_update
+        to: "off"
+    action:
+      - service: persistent_notification.dismiss
+        data:
+          notification_id: cytech_ai_assistant_update
 
   - id: cytech_remote_support_enabled
     alias: "Cytech: Remote support access enabled"

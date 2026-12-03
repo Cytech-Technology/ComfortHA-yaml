@@ -105,6 +105,54 @@ ver_newer() {
   return 1
 }
 
+# Show only the release-note sections newer than the version this unit is on,
+# so the update message does not repeat changes the owner already has. The
+# manifest keeps the full cumulative history; this filters the display and
+# drops the old "This update includes everything from ..." linking sentence.
+changelog_since() {
+  python3 - "$1" "$2" <<'PY'
+import re
+import sys
+
+text = sys.argv[1]
+local = sys.argv[2].strip().lower()
+
+
+def key(value):
+    match = re.fullmatch(r"(\d+)([a-z]*)", value.strip().lower())
+    return (int(match.group(1)), match.group(2)) if match else (0, "")
+
+
+def newer(version, baseline):
+    number, suffix = key(version)
+    base_number, base_suffix = key(baseline)
+    if number != base_number:
+        return number > base_number
+    if suffix == base_suffix:
+        return False
+    if suffix == "":
+        return True
+    if base_suffix == "":
+        return False
+    return suffix > base_suffix
+
+
+sections = []
+for part in re.split(r"(?=New in v\d{1,4}[a-z]?:)", text):
+    match = re.match(r"New in v(\d{1,4}[a-z]?):", part)
+    if not match or not newer(match.group(1), local):
+        continue
+    part = re.sub(
+        r"\s*This update includes everything from[^:]*:\s*", " ", part
+    )
+    part = " ".join(part.split())
+    if part:
+        sections.append(part)
+
+print("\n\n".join(sections) if sections else text)
+PY
+}
+
 LOCAL_VER=$(cat /config/.cytech_version 2>/dev/null || echo 0)
 MANIFEST=$(curl -sf --max-time 10 "${CYTECH_MANIFEST_URL}" 2>/dev/null)
 
@@ -129,6 +177,7 @@ if ! ver_newer "$REMOTE_VER" "$LOCAL_VER"; then
 fi
 
 CHANGELOG=$(echo "$MANIFEST" | jq -r '.changelog // "No details available"')
+CHANGELOG=$(changelog_since "$CHANGELOG" "$LOCAL_VER")
 DETAILS=$(echo "$MANIFEST" | jq -r 'if .details then .details else "" end')
 echo "Applying update v${LOCAL_VER} -> v${REMOTE_VER}: ${CHANGELOG}"
 if [ -n "$DETAILS" ]; then
