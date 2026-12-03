@@ -25,6 +25,13 @@ from config import (
     load_settings,
     session_secret,
 )
+from dashboard_access import (
+    AdminCheck,
+    DashboardSettings,
+    IngressIdentity,
+    resolve_admin,
+    verify_admin,
+)
 from ha_client import HAClient
 
 log = logging.getLogger("server")
@@ -254,12 +261,14 @@ def create_app(settings: Settings | None = None, ha: HAClient | None = None) -> 
     serializer = URLSafeTimedSerializer(
         session_secret(settings.data_dir), salt="cytech-ai-session"
     )
-    agent = Agent(settings, ha)
+    dashboard_settings = DashboardSettings(settings.data_dir)
+    agent = Agent(settings, ha, dashboard_settings)
 
     app.extensions["cytech_settings"] = settings
     app.extensions["cytech_agent"] = agent
     app.extensions["cytech_sessions"] = store
     app.extensions["cytech_serializer"] = serializer
+    app.extensions["cytech_dashboard_settings"] = dashboard_settings
 
     # ---- helpers ------------------------------------------------------
 
@@ -325,6 +334,7 @@ def create_app(settings: Settings | None = None, ha: HAClient | None = None) -> 
     @app.get("/")
     def index():
         sid, _session, is_new = resolve_session()
+        identity = IngressIdentity.from_headers(request.headers)
         response = make_response(
             render_template(
                 "index.html",
@@ -333,10 +343,79 @@ def create_app(settings: Settings | None = None, ha: HAClient | None = None) -> 
                 version=addon_version(),
                 configured=settings.configured,
                 ha_configured=settings.is_ha_configured,
+                allow_dashboard_changes=dashboard_settings.allow_dashboard_changes,
+                can_manage=resolve_admin(ha, identity),
             )
         )
         if is_new:
             set_session_cookie(response, sid)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    # ---- dashboard-change setting ------------------------------------
+
+    @app.get("/api/settings")
+    def get_settings():
+        identity = IngressIdentity.from_headers(request.headers)
+        response = jsonify(
+            {
+                "allow_dashboard_changes": dashboard_settings.allow_dashboard_changes,
+                "can_manage": resolve_admin(ha, identity),
+            }
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/api/settings")
+    def update_settings():
+        if not same_origin():
+            return jsonify({"error": "Request rejected."}), 403
+        body = request.get_json(silent=True)
+        if (
+            not isinstance(body, dict)
+            or set(body.keys()) != {"allow_dashboard_changes"}
+            or not isinstance(body.get("allow_dashboard_changes"), bool)
+        ):
+            return jsonify({"error": "Invalid request."}), 400
+        identity = IngressIdentity.from_headers(request.headers)
+        check = verify_admin(ha, identity)
+        if check in (AdminCheck.MISSING_IDENTITY, AdminCheck.NOT_ADMIN):
+            return (
+                jsonify(
+                    {
+                        "error": "Only a Home Assistant administrator can "
+                        "change this setting."
+                    }
+                ),
+                403,
+            )
+        if check is AdminCheck.UNAVAILABLE:
+            return (
+                jsonify(
+                    {
+                        "error": "Could not verify your Home Assistant "
+                        "administrator account right now. Please try again."
+                    }
+                ),
+                503,
+            )
+        try:
+            dashboard_settings.set_allow_dashboard_changes(
+                body["allow_dashboard_changes"]
+            )
+        except OSError:
+            log.warning("could not save the dashboard-change setting")
+            return jsonify({"error": "The setting could not be saved."}), 500
+        log.info(
+            "dashboard changes %s by an administrator",
+            "enabled" if body["allow_dashboard_changes"] else "disabled",
+        )
+        response = jsonify(
+            {
+                "allow_dashboard_changes": dashboard_settings.allow_dashboard_changes,
+                "can_manage": True,
+            }
+        )
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -387,6 +466,7 @@ def create_app(settings: Settings | None = None, ha: HAClient | None = None) -> 
             )
 
         sid, session, is_new = resolve_session()
+        identity = IngressIdentity.from_headers(request.headers)
 
         events: queue.Queue = queue.Queue()
         cancelled = threading.Event()
@@ -397,7 +477,14 @@ def create_app(settings: Settings | None = None, ha: HAClient | None = None) -> 
 
         def worker() -> None:
             try:
-                agent.run(session, message, emit)
+                agent.run(
+                    session,
+                    message,
+                    emit,
+                    actor_is_admin=resolve_admin(ha, identity),
+                    is_cancelled=cancelled.is_set,
+                    actor_user_id=identity.user_id,
+                )
             except UserError as exc:
                 emit({"type": "error", "message": str(exc)})
             except Exception:

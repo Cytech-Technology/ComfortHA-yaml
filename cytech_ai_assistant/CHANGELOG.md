@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.7
+
+- The assistant can now create and save your own custom Home Assistant
+  dashboards, so you no longer need the File Editor. A Home Assistant
+  administrator turns on **Allow dashboard changes** in the assistant panel
+  and accepts the warning that the AI can make mistakes and Cytech is not
+  responsible. The assistant then asks for confirmation of each exact change
+  before saving.
+- Only your own storage-mode dashboards can be changed. The Cytech pages, the
+  Comfort Entities page, the built-in Overview, YAML dashboards and strategy
+  dashboards are always refused. Service calls, JavaScript, alarm PINs and
+  codes, secrets and remote-access links are refused, so a dashboard cannot
+  become a way to arm, disarm or run services.
+- Non-admin users can still chat, but cannot change dashboards. The assistant
+  cannot delete or rename dashboards.
+
 ## 0.1.6
 
 - The assistant can now read the Cytech Comfort app's public documentation

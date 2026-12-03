@@ -4,8 +4,11 @@ Ask questions about your Cytech Comfort alarm and home-automation system in plai
 language, from a panel inside Home Assistant.
 
 The assistant reads the current state of this Home Assistant — entities and logs —
-and explains what it finds. It is **read-only**: it cannot arm or disarm the alarm,
-bypass zones, switch outputs, run scripts, or change anything.
+and explains what it finds. It is read-only for control and security: it cannot
+arm or disarm the alarm, bypass zones, switch outputs, run scripts, or change
+settings. With an administrator's permission and your confirmation, it can also
+create and save your own custom dashboards. The AI can make mistakes and Cytech
+is not responsible for dashboard changes.
 
 **Target architectures** are `aarch64` and `amd64`.
 
@@ -20,8 +23,11 @@ This App answers owner and installer questions such as:
   alarm panel entity that shows `disarmed` for Trouble and Alert.
 - "Which zones are open?"
 - "How is my system health?" — battery, SD card, restarts, network.
-- "Help me design a dashboard" / "How do I add a Z-Wave/Zigbee integration?"
-  — general Home Assistant guidance; the App never changes anything.
+- "Help me design a dashboard" — with an administrator's permission and your
+  confirmation, the App can create and save your own custom dashboard; it never
+  touches the Cytech pages or the built-in Overview.
+- "How do I add a Z-Wave/Zigbee integration?" — general Home Assistant
+  guidance.
 - "How can I get Remote Support from Cytech?" — how to turn on the 10-hour
   Remote Support Access window from the Config Files page.
 
@@ -50,14 +56,16 @@ limited to a daily and monthly allowance; contact Cytech if you need more.
 Conversations are processed by Anthropic's Claude API through Cytech's
 `ai.cytech.biz` service. Cytech's server stores only a hash of the installation
 token and per-month token counts — never chat content. The App talks to Home
-Assistant with read-only GET requests. For some general questions it may also
-fetch an audited public Cytech document from `raw.githubusercontent.com` (the
-owner guide, the App's documentation, the configuration release notes, or the
-Cytech Comfort app's documentation and release notes); the URL carries only the
-document name and version — no Home Assistant data, chat text, or token —
-though GitHub can see the device's IP address. Never type
-passwords, alarm codes, remote-access links, or `cytech_secrets` content into
-the chat.
+Assistant with read-only GET requests unless an administrator enables dashboard
+changes; then it can also list, create and save your own custom dashboards over
+Home Assistant's websocket API, after you confirm each change. For some general
+questions it may also fetch an audited public Cytech document from
+`raw.githubusercontent.com` (the owner guide, the App's documentation, the
+configuration release notes, or the Cytech Comfort app's documentation and
+release notes); the URL carries only the document name and version — no Home
+Assistant data, chat text, or token — though GitHub can see the device's IP
+address. Never type passwords, alarm codes, remote-access links, or
+`cytech_secrets` content into the chat.
 
 See [DOCS.md](DOCS.md) for full documentation.
 

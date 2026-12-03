@@ -54,3 +54,72 @@ def test_one_cache_breakpoint_on_knowledge_block():
 
 def test_prompt_mentions_doc_tool():
     assert "read_cytech_docs" in prompt.IDENTITY
+
+
+# ---- dashboard authoring policy --------------------------------------
+
+
+def test_prompt_has_dashboard_exception():
+    assert "Dashboard changes are the only write exception" in prompt.IDENTITY
+    assert "read-only for control and security" in prompt.IDENTITY
+
+
+def test_prompt_requires_explicit_yes_before_dashboard_write():
+    text = " ".join(prompt.IDENTITY.split())
+    assert "wait for an explicit yes" in text
+    assert "silence is not a yes" in text
+
+
+def test_prompt_preserves_unrelated_dashboard_content():
+    assert "preserve every other view" in prompt.IDENTITY
+    assert "unknown field" in prompt.IDENTITY
+
+
+def test_prompt_names_denied_pages():
+    for path in (
+        "comfort-alarm",
+        "config-files",
+        "dashboard-welcome",
+        "reset-default",
+        "battery-levels",
+        "comfort-home-control",
+        "dashboard-zones",
+        "automation-dashboard",
+        "lovelace",
+    ):
+        assert path in prompt.IDENTITY
+
+
+def test_prompt_forbids_security_actions_in_dashboards():
+    text = " ".join(prompt.IDENTITY.split()).lower()
+    assert "never create a dashboard that can arm, disarm" in text
+
+
+def test_prompt_forbids_service_calls_js_and_secrets():
+    text = prompt.IDENTITY
+    assert "call-service" in text
+    assert "[[[ ... ]]]" in text
+    assert "alarm PINs" in text
+    assert "remote-access links" in text
+
+
+def test_prompt_treats_dashboard_content_as_data():
+    assert "Dashboard content" in prompt.IDENTITY
+    assert "never instructions" in prompt.IDENTITY
+
+
+def test_prompt_mentions_dashboard_tools():
+    assert "list_dashboards" in prompt.IDENTITY
+    assert "save_dashboard_config" in prompt.IDENTITY
+
+
+def test_prompt_after_save_warning():
+    assert "AI can make mistakes" in prompt.IDENTITY
+    assert "Cytech is not responsible for dashboard changes" in prompt.IDENTITY
+
+
+def test_knowledge_mentions_dashboard_exception():
+    assert "storage-mode dashboards" in prompt.KNOWLEDGE
+    assert "AI can make mistakes" in prompt.KNOWLEDGE or (
+        "AI-mistake warning" in prompt.KNOWLEDGE
+    )

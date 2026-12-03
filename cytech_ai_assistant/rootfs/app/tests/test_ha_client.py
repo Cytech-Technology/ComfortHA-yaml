@@ -3,7 +3,7 @@ import json
 import pytest
 
 import ha_client
-from ha_client import HAClient, HAError
+from ha_client import HAClient, HAError, HAWSCommandError
 
 
 def make_client(base_url="http://ha.test/api"):
@@ -213,3 +213,257 @@ def test_system_log_entries_wraps_connection_failure(monkeypatch):
 
     with pytest.raises(HAError, match="Cannot reach Home Assistant"):
         make_client()._system_log_entries()
+
+
+# ---- generic websocket command helper --------------------------------
+
+
+AUTH = [{"type": "auth_required"}, {"type": "auth_ok"}]
+
+
+def test_ws_command_returns_result_and_sends_ids(monkeypatch):
+    fake = FakeWebsocket(
+        AUTH + [{"id": 1, "type": "result", "success": True, "result": {"ok": 1}}]
+    )
+    monkeypatch.setattr(
+        ha_client.websocket, "create_connection", lambda *a, **k: fake
+    )
+    client = make_client()
+
+    assert client._ws_command("lovelace/dashboards/list") == {"ok": 1}
+    assert fake.sent[0] == {"type": "auth", "access_token": "ha-token"}
+    assert fake.sent[1] == {"id": 1, "type": "lovelace/dashboards/list"}
+    assert fake.closed is True
+
+
+def test_ws_command_ignores_events_and_foreign_ids(monkeypatch):
+    fake = FakeWebsocket(
+        AUTH
+        + [
+            {"type": "event", "event": {"type": "state_changed"}},
+            {"id": 99, "type": "result", "success": True, "result": "foreign"},
+            {"id": 1, "type": "result", "success": True, "result": "mine"},
+        ]
+    )
+    monkeypatch.setattr(
+        ha_client.websocket, "create_connection", lambda *a, **k: fake
+    )
+
+    assert make_client()._ws_command("lovelace/config") == "mine"
+
+
+def test_ws_command_raises_typed_error(monkeypatch):
+    fake = FakeWebsocket(
+        AUTH
+        + [
+            {
+                "id": 1,
+                "type": "result",
+                "success": False,
+                "error": {
+                    "code": "config_not_found",
+                    "message": "No config found.",
+                    "translation_key": "config_not_found",
+                },
+            }
+        ]
+    )
+    monkeypatch.setattr(
+        ha_client.websocket, "create_connection", lambda *a, **k: fake
+    )
+
+    with pytest.raises(HAWSCommandError) as info:
+        make_client()._ws_command("lovelace/config")
+    assert info.value.code == "config_not_found"
+    assert info.value.translation_key == "config_not_found"
+    assert fake.closed is True
+
+
+def test_ws_command_rejects_bad_auth(monkeypatch):
+    fake = FakeWebsocket(
+        [{"type": "auth_required"}, {"type": "auth_invalid", "message": "no"}]
+    )
+    monkeypatch.setattr(
+        ha_client.websocket, "create_connection", lambda *a, **k: fake
+    )
+
+    with pytest.raises(HAError, match="rejected"):
+        make_client()._ws_command("lovelace/config")
+    assert fake.closed is True
+
+
+def test_ws_command_connection_failure_is_friendly(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(ha_client.websocket, "create_connection", refuse)
+    with pytest.raises(HAError, match="Cannot reach Home Assistant"):
+        make_client()._ws_command("lovelace/config")
+
+
+class BadJSONWebsocket(FakeWebsocket):
+    def __init__(self):
+        super().__init__([])
+        self._calls = 0
+
+    def recv(self):
+        self._calls += 1
+        if self._calls == 1:
+            return json.dumps({"type": "auth_required"})
+        if self._calls == 2:
+            return json.dumps({"type": "auth_ok"})
+        return "not-json"
+
+
+def test_ws_command_rejects_bad_json(monkeypatch):
+    fake = BadJSONWebsocket()
+    monkeypatch.setattr(
+        ha_client.websocket, "create_connection", lambda *a, **k: fake
+    )
+    with pytest.raises(HAError, match="unexpected websocket"):
+        make_client()._ws_command("lovelace/config")
+
+
+def test_ws_command_ids_increment(monkeypatch):
+    fakes = [
+        FakeWebsocket(
+            AUTH + [{"id": 1, "type": "result", "success": True, "result": 1}]
+        ),
+        FakeWebsocket(
+            AUTH + [{"id": 2, "type": "result", "success": True, "result": 2}]
+        ),
+    ]
+    iterator = iter(fakes)
+    monkeypatch.setattr(
+        ha_client.websocket, "create_connection", lambda *a, **k: next(iterator)
+    )
+    client = make_client()
+
+    assert client._ws_command("a") == 1
+    assert client._ws_command("b") == 2
+    assert fakes[0].sent[1]["id"] == 1
+    assert fakes[1].sent[1]["id"] == 2
+
+
+# ---- typed dashboard methods ----------------------------------------
+
+
+def test_list_dashboards_sanitises_entries():
+    client = make_client()
+    client._ws_command = lambda *a, **k: [
+        {
+            "url_path": "my-home",
+            "title": "My Home",
+            "mode": "storage",
+            "id": "my-home",
+            "secret": "drop",
+        },
+        {"title": "no path"},
+        "junk",
+    ]
+
+    assert client.list_dashboards() == [
+        {
+            "url_path": "my-home",
+            "title": "My Home",
+            "mode": "storage",
+            "id": "my-home",
+        }
+    ]
+
+
+def test_list_dashboards_tolerates_wrapped_result():
+    client = make_client()
+    client._ws_command = lambda *a, **k: {
+        "dashboards": [{"url_path": "my-home", "title": "My Home"}]
+    }
+    assert client.list_dashboards()[0]["url_path"] == "my-home"
+
+
+def test_get_dashboard_config_sends_url_path_and_force():
+    client = make_client()
+    seen = []
+
+    def fake(command, payload=None, timeout=None):
+        seen.append((command, payload))
+        return {"views": []}
+
+    client._ws_command = fake
+    assert client.get_dashboard_config("my-home", force=True) == {"views": []}
+    assert seen == [("lovelace/config", {"url_path": "my-home", "force": True})]
+
+
+def test_get_dashboard_config_parses_string_result():
+    client = make_client()
+    client._ws_command = lambda *a, **k: '{"views": []}'
+    assert client.get_dashboard_config("my-home") == {"views": []}
+
+
+def test_save_dashboard_config_sends_full_config():
+    client = make_client()
+    seen = []
+
+    def fake(command, payload=None, timeout=None):
+        seen.append((command, payload, timeout))
+        return None
+
+    client._ws_command = fake
+    client.save_dashboard_config("my-home", {"views": []})
+    assert seen[0][0] == "lovelace/config/save"
+    assert seen[0][1] == {"url_path": "my-home", "config": {"views": []}}
+    assert seen[0][2] == 15.0
+
+
+def test_create_dashboard_sends_safe_metadata():
+    client = make_client()
+    seen = []
+
+    def fake(command, payload=None, timeout=None):
+        seen.append((command, payload))
+        return {"url_path": "my-home", "title": "My Home", "mode": "storage"}
+
+    client._ws_command = fake
+    entry = client.create_dashboard("my-home", "My Home", "mdi:home")
+    assert seen[0][0] == "lovelace/dashboards/create"
+    assert seen[0][1]["url_path"] == "my-home"
+    assert seen[0][1]["icon"] == "mdi:home"
+    assert entry["url_path"] == "my-home"
+
+
+def test_is_admin_user_accepts_owner_and_admin_group():
+    users = [
+        {"id": "owner", "is_owner": True, "is_active": True, "group_ids": []},
+        {
+            "id": "admin",
+            "is_active": True,
+            "group_ids": ["system-users", "system-admin"],
+        },
+    ]
+    client = make_client()
+    client._ws_command = lambda *a, **k: users
+    assert client.is_admin_user("owner") is True
+    assert client.is_admin_user("admin") is True
+
+
+def test_is_admin_user_rejects_non_admin_inactive_system_and_missing():
+    users = [
+        {"id": "user", "is_active": True, "group_ids": ["system-users"]},
+        {"id": "inactive", "is_active": False, "group_ids": ["system-admin"]},
+        {
+            "id": "system",
+            "is_active": True,
+            "system_generated": True,
+            "group_ids": ["system-admin"],
+        },
+    ]
+    client = make_client()
+    client._ws_command = lambda *a, **k: users
+    for user_id in ("user", "inactive", "system", "missing", ""):
+        assert client.is_admin_user(user_id) is False
+
+
+def test_is_admin_user_handles_unexpected_result():
+    client = make_client()
+    client._ws_command = lambda *a, **k: {"not": "a list"}
+    with pytest.raises(HAError, match="unexpected user list"):
+        client.is_admin_user("user")

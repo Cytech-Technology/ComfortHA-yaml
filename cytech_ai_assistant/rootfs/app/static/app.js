@@ -5,6 +5,8 @@
   const BASE = (body.dataset.base || "").replace(/\/+$/, "");
   const CONFIGURED = body.dataset.configured === "1";
   const HA_CONFIGURED = body.dataset.haConfigured === "1";
+  const ALLOW_DASHBOARD_CHANGES = body.dataset.allowDashboardChanges === "1";
+  const CAN_MANAGE_DASHBOARDS = body.dataset.canManage === "1";
 
   const $ = (id) => document.getElementById(id);
   const form = $("chat-form");
@@ -19,6 +21,10 @@
   const usageEl = $("usage");
   const resetBtn = $("reset");
   const notice = $("first-run");
+  const dashboardSettingsEl = $("dashboard-settings");
+  const allowDashboard = $("allow-dashboard-changes");
+  const dashboardState = $("dashboard-state");
+  const dashboardHelp = $("dashboard-help");
 
   let controller = null;
   let current = null; // { el, content, raw, failed }
@@ -30,6 +36,10 @@
     get_log_errors: "Scanning the Home Assistant log",
     get_system_info: "Checking your system",
     read_cytech_docs: "Reading Cytech documentation",
+    list_dashboards: "Checking your dashboards",
+    get_dashboard_config: "Reading a dashboard",
+    create_dashboard: "Creating a dashboard",
+    save_dashboard_config: "Saving your dashboard",
   };
 
   // ---- small helpers ------------------------------------------------
@@ -236,6 +246,110 @@
     }
   }
 
+  // ---- dashboard settings -----------------------------------------
+
+  function renderDashboardSettings(enabled, canManage) {
+    if (!dashboardSettingsEl) return;
+    if (!CONFIGURED || !HA_CONFIGURED) {
+      hide(dashboardSettingsEl);
+      return;
+    }
+    show(dashboardSettingsEl);
+    if (allowDashboard) {
+      allowDashboard.checked = enabled;
+      allowDashboard.disabled = !canManage;
+    }
+    if (dashboardState) {
+      dashboardState.textContent = canManage
+        ? (enabled ? "On" : "Off")
+        : "Read-only";
+      dashboardState.classList.remove("error");
+    }
+    if (dashboardHelp) {
+      dashboardHelp.textContent = canManage
+        ? "Editable: your own storage-mode dashboards. Not editable: the " +
+          "Cytech pages, fleet pages, the built-in Overview, YAML dashboards, " +
+          "and dashboards that use service calls, JavaScript or security " +
+          "controls."
+        : "Only a Home Assistant administrator can turn on dashboard " +
+          "changes. You can still ask questions; the assistant cannot create " +
+          "or save dashboards for you.";
+    }
+  }
+
+  async function refreshDashboardSettings() {
+    if (!dashboardSettingsEl) return;
+    try {
+      const response = await fetch(`${BASE}/api/settings`, {
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+      });
+      if (!response.ok) throw new Error("unavailable");
+      const data = await response.json();
+      renderDashboardSettings(
+        data.allow_dashboard_changes === true,
+        data.can_manage === true
+      );
+    } catch (_) {
+      renderDashboardSettings(ALLOW_DASHBOARD_CHANGES, CAN_MANAGE_DASHBOARDS);
+    }
+  }
+
+  async function changeDashboardSetting(enabled) {
+    if (!allowDashboard) return;
+    if (
+      enabled &&
+      !window.confirm(
+        "The AI can make mistakes. Cytech is not responsible for dashboard " +
+          "changes. Allow the AI to create and save your own dashboards?"
+      )
+    ) {
+      allowDashboard.checked = false;
+      return;
+    }
+    allowDashboard.disabled = true;
+    if (dashboardState) {
+      dashboardState.textContent = "Saving…";
+      dashboardState.classList.remove("error");
+    }
+    try {
+      const response = await fetch(`${BASE}/api/settings`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Cytech-Client": "1",
+        },
+        body: JSON.stringify({ allow_dashboard_changes: enabled }),
+      });
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (_) { /* no body */ }
+      if (!response.ok) {
+        throw new Error(
+          (data && data.error) || "Could not save the setting. Try again."
+        );
+      }
+      renderDashboardSettings(
+        data && data.allow_dashboard_changes === true,
+        true
+      );
+    } catch (error) {
+      renderDashboardSettings(!enabled, CAN_MANAGE_DASHBOARDS);
+      allowDashboard.checked = !enabled;
+      if (dashboardState) {
+        dashboardState.textContent =
+          (error && error.message) || "Could not save the setting. Try again.";
+        dashboardState.classList.add("error");
+      }
+    } finally {
+      if (allowDashboard) {
+        allowDashboard.disabled = !CAN_MANAGE_DASHBOARDS;
+      }
+    }
+  }
+
   // ---- chat ---------------------------------------------------------
 
   function busyState(isBusy) {
@@ -306,6 +420,7 @@
       finishCurrent();
       busyState(false);
       refreshUsage();
+      refreshDashboardSettings();
     }
   }
 
@@ -455,6 +570,14 @@
     show(banner);
   }
 
+  if (allowDashboard) {
+    allowDashboard.addEventListener("change", () => {
+      changeDashboardSetting(allowDashboard.checked);
+    });
+  }
+
+  renderDashboardSettings(ALLOW_DASHBOARD_CHANGES, CAN_MANAGE_DASHBOARDS);
+  refreshDashboardSettings();
   busyState(false);
   refreshUsage();
 })();

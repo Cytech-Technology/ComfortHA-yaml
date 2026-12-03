@@ -16,9 +16,14 @@ It is designed for both **owners** and **installers**:
 - Installers can ask it to read entity states, history, and log errors while
   troubleshooting on site.
 
-The assistant is **read-only**. It cannot arm or disarm the alarm, bypass zones,
-activate outputs, run scripts or services, change settings, edit dashboards, or
-write any file. It only observes and explains.
+The assistant is **read-only for control and security**. It cannot arm or
+disarm the alarm, bypass zones, activate outputs, run scripts or services, or
+change settings. If a Home Assistant administrator turns on **Allow dashboard
+changes** in the panel and the owner confirms each change in chat, it can also
+create and save the owner's own custom storage-mode dashboards. The AI can make
+mistakes and Cytech is not responsible for dashboard changes. It never edits
+the Cytech pages, the built-in Overview, or dashboards that use service calls,
+JavaScript or security controls.
 
 ---
 
@@ -30,7 +35,8 @@ write any file. It only observes and explains.
   entered once in this App's configuration.
 
 The panel is available to any Home Assistant user with access to the sidebar
-item. It does not require an administrator account.
+item. Chatting does not require an administrator account. Only an administrator
+can turn on dashboard changes.
 
 ---
 
@@ -93,14 +99,57 @@ which a new conversation starts automatically.
   ask it which entity it read.
 - The assistant explains how you can do something; it never does it for you.
 
+### Dashboard changes (optional)
+
+The assistant can help owners who cannot use the File Editor by creating and
+saving their **own custom dashboards**. It is off by default.
+
+- A Home Assistant **administrator** turns on **Allow dashboard changes** in the
+  assistant panel and accepts the warning: the AI can make mistakes and Cytech
+  is not responsible for dashboard changes or for anything that stops working
+  after a change. Non-admin users can still chat, but cannot change dashboards.
+- Before each change the assistant states the exact dashboard and the exact
+  change in the chat and waits for your explicit **yes**. You review and confirm
+  every change; there is no silent background editing.
+- **Editable:** your own storage-mode dashboards, including new ones the
+  assistant creates for you.
+- **Not editable:** the Cytech pages (Comfort Alarm, Config Files, Remote
+  Access, Reset to Default, System Info, Control), the Comfort Entities page,
+  the Register Control Example page, the built-in Overview, built-in panels,
+  YAML-mode dashboards, and strategy dashboards. Cytech updates replace or
+  manage those pages.
+- **Card rules:** the assistant can use standard and custom cards, but it
+  refuses service calls, JavaScript templates, alarm/lock/cover controls,
+  PINs, codes, passwords, tokens, secrets and remote-access links. A dashboard
+  it writes therefore cannot become a way to arm, disarm or run services.
+- **Limits:** the assistant cannot delete or rename dashboards or change their
+  sidebar settings; use **Settings → Dashboards** for that. It also refuses
+  dashboards larger than about 8 KB, or dashboards that already contain service
+  calls or JavaScript, because it cannot safely preserve them.
+- **Turn it off** at any time with the same switch. The setting is stored in
+  the App's data folder and survives restarts. Uninstalling the App or clearing
+  its data resets it to off.
+- If you want to change a dashboard the assistant refuses, use Home Assistant's
+  own dashboard editor. Your changes there are never touched by Cytech updates
+  on your own storage dashboards.
+
 ---
 
 ## Privacy and security
 
-- **Read-only:** the App only issues GET requests to the Home Assistant core
-  API, plus the read-only `system_log/list` command over the websocket API when
-  the log-file endpoint is unavailable. There is no code path that writes, calls
-  a service, or controls a device.
+- **Read-only by default:** the App issues GET requests to the Home Assistant
+  core API, plus the read-only `system_log/list` command over the websocket API
+  when the log-file endpoint is unavailable. If an administrator turns on
+  dashboard changes, the App can also use the Lovelace websocket commands
+  `lovelace/dashboards/list`, `lovelace/config`, `lovelace/dashboards/create`
+  and `lovelace/config/save`, and `config/auth/list` to check that the person
+  asking is an administrator. There is no service-call, device-control or
+  arbitrary-command path.
+- **Dashboard content leaves the device:** when you ask the assistant to work
+  on a dashboard, its current configuration is read and sent to the AI service
+  so the change can be planned. Never put passwords, alarm codes or
+  remote-access links in a dashboard. The App refuses to read dashboards that
+  already contain values that look like secrets.
 - **Public documentation lookup:** for some general questions, the assistant may
   fetch an audited public Cytech document from `raw.githubusercontent.com`: the
   owner guide, this App's documentation, the configuration release notes (the
@@ -122,7 +171,8 @@ which a new conversation starts automatically.
   local data folder on your Home Assistant device, so it survives an App
   restart. It is pruned after 7 days and **New chat** deletes it.
 - **Message processing:** prompts and the Home Assistant data the assistant reads
-  are processed by Anthropic's Claude API on Cytech's account, in order to produce
+  (including a dashboard configuration when you ask for a dashboard change) are
+  processed by Anthropic's Claude API on Cytech's account, in order to produce
   the answer.
 - **Secrets:** never type passwords, alarm codes, Home Assistant credentials,
   remote-access links or QR codes, or anything from `cytech_secrets` into the
@@ -162,6 +212,12 @@ which one and when it resets. Contact Cytech if you need a higher allowance.
 | "The AI service cannot be reached right now" | The Home Assistant device has no internet access, or the service is down. | Check the network, then try again. |
 | "Home Assistant rejected the add-on's access" | The App was started without a valid Supervisor token. | Restart the App; if it persists, reinstall it. |
 | Chat works but Comfort entities are missing | The Comfort App is not installed or is not running. | Check the Cytech Comfort App and its logs. |
+| "Dashboard changes are turned off" | The administrator has not enabled the feature. | An administrator opens the AI Assistant panel and turns on **Allow dashboard changes**. |
+| "Only a Home Assistant administrator can create or save dashboards" | The signed-in user is not an administrator. | Ask an administrator to make the change, or use an administrator account. |
+| "The dashboard changed since you read it" | Someone edited the dashboard after the assistant read it. | Let the assistant read it again and confirm the merged change. |
+| "That dashboard is managed by Cytech or Home Assistant" | It is a fixed Cytech page, a fleet-managed page, or the Overview. | Create a new dashboard for your own ideas. |
+| "The dashboard configuration is too large" | Over the assistant's 8 KB safety limit. | Use Home Assistant's dashboard editor for that dashboard. |
+| "JavaScript templates ... are not allowed" or "service calls are not allowed" | The dashboard or requested card uses controls the assistant will not write. | Use Home Assistant's dashboard editor. |
 
 App logs: **Settings → Apps → Cytech AI Assistant → Log**. The logs never
 contain the installation token or conversation content.

@@ -5,12 +5,14 @@ Raspberry Pi CM4 or UCMA running Home Assistant. A Cytech add-on bridges the
 panel to Home Assistant over MQTT. Cytech ships four custom pages (Remote
 Access, Alarm, Battery Levels, Config Files) and supporting automations.
 
-## Read-only assistant
+## Assistant scope
 
 The assistant can read Home Assistant state and logs. It cannot arm or disarm,
-bypass zones, activate outputs, run scripts or services, change configuration,
-edit dashboards, or write any file. It only explains and gives instructions the
-user carries out.
+bypass zones, run scripts or services, change settings or write files. With an
+administrator's permission and the owner's confirmation it can create and save
+the owner's own storage-mode dashboards, never the Cytech pages or Overview;
+the AI can make mistakes and Cytech is not responsible for dashboard changes.
+Otherwise it only explains and gives instructions the user carries out.
 
 ## AI allowance
 

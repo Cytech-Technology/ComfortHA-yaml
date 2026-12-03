@@ -1,13 +1,17 @@
-"""GET-only Home Assistant Core REST client.
+"""Home Assistant Core client.
 
-There is deliberately no method for POST/PUT/DELETE anywhere in this add-on:
-the assistant observes, it never changes the system.
+REST reads are GET-only. The only writes are the typed Lovelace websocket
+operations used for owner-approved dashboard changes; there is deliberately
+no generic websocket-command method and no service-call method exposed to the
+model.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -21,6 +25,20 @@ class HAError(RuntimeError):
     def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+
+class HAWSCommandError(HAError):
+    """A Home Assistant websocket command returned success=false."""
+
+    def __init__(
+        self,
+        message: str,
+        code: str = "error",
+        translation_key: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.translation_key = translation_key
 
 
 class HAClient:
@@ -37,6 +55,7 @@ class HAClient:
         self.max_json_bytes = max_json_bytes
         self.max_text_bytes = max_text_bytes
         self._token = token
+        self._ws_ids = itertools.count(1)
         self._session = requests.Session()
         self._session.headers.update(
             {
@@ -146,10 +165,22 @@ class HAClient:
             base = "ws://" + base[len("http://") :]
         return base.rstrip("/") + "/websocket"
 
-    def _system_log_entries(self) -> str:
+    def _ws_command(
+        self,
+        command_type: str,
+        payload: dict | None = None,
+        timeout: float | None = None,
+    ):
+        """Run one Home Assistant websocket command and return its result.
+
+        Private on purpose: the model may only reach the typed Lovelace
+        methods below, never an arbitrary command.
+        """
+        wait = timeout or self.timeout
+        deadline = time.monotonic() + wait
         try:
             ws = websocket.create_connection(
-                self._websocket_url(), timeout=self.timeout
+                self._websocket_url(), timeout=wait
             )
         except Exception as exc:
             log.warning("Home Assistant websocket failed: %s", type(exc).__name__)
@@ -174,23 +205,73 @@ class HAClient:
                         "token.",
                         401,
                     )
-            ws.send(json.dumps({"id": 1, "type": "system_log/list"}))
-            while True:
-                message = json.loads(ws.recv())
-                if isinstance(message, dict) and message.get("id") == 1:
-                    break
-            if not message.get("success"):
+            elif not (
+                isinstance(first, dict) and first.get("type") == "auth_ok"
+            ):
                 raise HAError(
-                    "Home Assistant returned an error while reading its log."
+                    "Home Assistant returned an unexpected websocket response."
                 )
-            entries = message.get("result")
-            if not isinstance(entries, list):
-                raise HAError("Home Assistant returned an unexpected log.")
-            return self._format_system_log(entries)
+
+            message_id = next(self._ws_ids)
+            message = dict(payload or {})
+            message["id"] = message_id
+            message["type"] = command_type
+            ws.send(json.dumps(message))
+
+            ignored = 0
+            while True:
+                if time.monotonic() > deadline:
+                    raise HAError(
+                        "Home Assistant did not answer in time. Please try "
+                        "again."
+                    )
+                raw = ws.recv()
+                if not raw:
+                    continue
+                try:
+                    response = json.loads(raw)
+                except ValueError as exc:
+                    raise HAError(
+                        "Home Assistant returned an unexpected websocket "
+                        "response."
+                    ) from exc
+                if not isinstance(response, dict):
+                    continue
+                if response.get("type") == "event":
+                    continue
+                if response.get("id") != message_id:
+                    ignored += 1
+                    if ignored > 100:
+                        raise HAError(
+                            "Home Assistant returned an unexpected websocket "
+                            "response."
+                        )
+                    continue
+                if response.get("success"):
+                    return response.get("result")
+                error = (
+                    response.get("error")
+                    if isinstance(response.get("error"), dict)
+                    else {}
+                )
+                text = str(
+                    error.get("message")
+                    or "Home Assistant returned an error while running the "
+                    "command."
+                ).strip()
+                text = text.splitlines()[0][:300]
+                raise HAWSCommandError(
+                    text,
+                    code=str(error.get("code") or "error"),
+                    translation_key=str(error.get("translation_key") or ""),
+                )
         except HAError:
             raise
         except Exception as exc:
-            log.warning("Home Assistant log read failed: %s", type(exc).__name__)
+            log.warning(
+                "Home Assistant websocket command failed: %s",
+                type(exc).__name__,
+            )
             raise HAError(
                 "Cannot reach Home Assistant right now. Check that Home "
                 "Assistant is running and try again."
@@ -200,6 +281,116 @@ class HAClient:
                 ws.close()
             except Exception:  # a failed close must not hide the result
                 pass
+
+    def _system_log_entries(self) -> str:
+        entries = self._ws_command("system_log/list")
+        if not isinstance(entries, list):
+            raise HAError("Home Assistant returned an unexpected log.")
+        return self._format_system_log(entries)
+
+    # ---- dashboard reads/writes (typed; owner-approved writes only) ---
+
+    _DASHBOARD_KEYS = (
+        "url_path",
+        "id",
+        "mode",
+        "title",
+        "icon",
+        "filename",
+        "show_in_sidebar",
+        "require_admin",
+    )
+
+    @classmethod
+    def _dashboard_entry(cls, item: dict) -> dict:
+        entry = {}
+        for key in cls._DASHBOARD_KEYS:
+            if key in item:
+                entry[key] = item[key]
+        return entry
+
+    def list_dashboards(self) -> list:
+        result = self._ws_command("lovelace/dashboards/list")
+        if isinstance(result, dict):
+            result = result.get("dashboards")
+        if not isinstance(result, list):
+            raise HAError("Home Assistant returned an unexpected dashboard list.")
+        entries = []
+        for item in result:
+            if not isinstance(item, dict):
+                continue
+            url_path = item.get("url_path")
+            if not isinstance(url_path, str) or not url_path.strip():
+                continue
+            entries.append(self._dashboard_entry(item))
+        return entries
+
+    def get_dashboard_config(self, url_path: str, force: bool = False) -> dict:
+        payload = {"url_path": url_path}
+        if force:
+            payload["force"] = True
+        result = self._ws_command("lovelace/config", payload)
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except ValueError as exc:
+                raise HAError(
+                    "Home Assistant returned an unexpected dashboard "
+                    "configuration."
+                ) from exc
+        if not isinstance(result, dict):
+            raise HAError(
+                "Home Assistant returned an unexpected dashboard configuration."
+            )
+        return result
+
+    def save_dashboard_config(self, url_path: str, config: dict) -> None:
+        self._ws_command(
+            "lovelace/config/save",
+            {"url_path": url_path, "config": config},
+            timeout=15.0,
+        )
+
+    def create_dashboard(
+        self,
+        url_path: str,
+        title: str,
+        icon: str | None = None,
+        show_in_sidebar: bool = True,
+        require_admin: bool = False,
+    ) -> dict:
+        payload = {
+            "url_path": url_path,
+            "title": title,
+            "show_in_sidebar": show_in_sidebar,
+            "require_admin": require_admin,
+        }
+        if icon:
+            payload["icon"] = icon
+        result = self._ws_command("lovelace/dashboards/create", payload)
+        if not isinstance(result, dict):
+            raise HAError("Home Assistant returned an unexpected dashboard record.")
+        return self._dashboard_entry(result)
+
+    def is_admin_user(self, user_id: str) -> bool:
+        """True when the ingress user is an active Home Assistant admin."""
+        if not user_id:
+            return False
+        result = self._ws_command("config/auth/list")
+        if not isinstance(result, list):
+            raise HAError("Home Assistant returned an unexpected user list.")
+        for user in result:
+            if not isinstance(user, dict) or user.get("id") != user_id:
+                continue
+            if user.get("is_active") is not True:
+                return False
+            if user.get("system_generated") is True:
+                return False
+            groups = user.get("group_ids") or []
+            return bool(user.get("is_owner")) or (
+                isinstance(groups, list) and "system-admin" in groups
+            )
+        return False
 
     @staticmethod
     def _format_system_log(entries: list) -> str:

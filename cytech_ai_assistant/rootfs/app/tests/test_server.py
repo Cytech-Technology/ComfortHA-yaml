@@ -126,7 +126,7 @@ def test_security_headers(client):
 
 
 def test_chat_streams_events(client, app):
-    def fake_run(session, text, emit):
+    def fake_run(session, text, emit, **kwargs):
         emit({"type": "status", "message": "Thinking…"})
         emit(
             {
@@ -492,7 +492,7 @@ def test_chat_saves_conversation(tmp_path):
     settings = make_settings(tmp_path)
     app = server.create_app(settings, ha=object())
 
-    def fake_run(session, text, emit):
+    def fake_run(session, text, emit, **kwargs):
         session.messages.append({"role": "user", "content": text})
         emit({"type": "text", "text": "ok"})
 
@@ -518,3 +518,200 @@ def test_healthz(client):
     assert payload["status"] == "ok"
     assert payload["configured"] is True
     assert payload["home_assistant"] is True
+
+
+# ---- dashboard-change setting ----------------------------------------
+
+
+from ha_client import HAError  # noqa: E402
+
+
+class FakeAdminHA:
+    def __init__(self, result=True, error=None):
+        self.result = result
+        self.error = error
+        self.calls = []
+
+    def is_admin_user(self, user_id):
+        self.calls.append(user_id)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+ADMIN_HEADERS = {
+    "X-Remote-User-Id": "user-1",
+    "X-Remote-User-Groups": "system-admin",
+    "X-Cytech-Client": "1",
+}
+NONADMIN_HEADERS = {
+    "X-Remote-User-Id": "user-1",
+    "X-Remote-User-Groups": "system-users",
+    "X-Cytech-Client": "1",
+}
+
+
+def test_settings_get_defaults_off(client):
+    response = client.get("/api/settings")
+    payload = response.get_json()
+    assert response.status_code == 200
+    assert payload == {"allow_dashboard_changes": False, "can_manage": False}
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_settings_post_rejects_cross_origin(client):
+    response = client.post(
+        "/api/settings",
+        json={"allow_dashboard_changes": True},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert response.status_code == 403
+
+
+def test_settings_post_requires_ingress_identity(client):
+    response = client.post(
+        "/api/settings",
+        json={"allow_dashboard_changes": True},
+        headers={"X-Cytech-Client": "1"},
+    )
+    assert response.status_code == 403
+    assert "administrator" in response.get_json()["error"]
+
+
+def test_settings_post_rejects_non_admin_group_without_websocket(settings):
+    ha = FakeAdminHA(error=AssertionError("should not call"))
+    app = server.create_app(settings, ha=ha)
+    response = app.test_client().post(
+        "/api/settings",
+        json={"allow_dashboard_changes": True},
+        headers=NONADMIN_HEADERS,
+    )
+    assert response.status_code == 403
+    assert ha.calls == []
+
+
+def test_settings_post_verifies_admin_and_persists(settings):
+    ha = FakeAdminHA(True)
+    app = server.create_app(settings, ha=ha)
+    client = app.test_client()
+
+    response = client.post(
+        "/api/settings",
+        json={"allow_dashboard_changes": True},
+        headers=ADMIN_HEADERS,
+    )
+    assert response.status_code == 200
+    assert response.get_json()["allow_dashboard_changes"] is True
+    assert ha.calls == ["user-1"]
+
+    saved = json.loads(
+        (settings.data_dir / "settings.json").read_text(encoding="utf-8")
+    )
+    assert saved["allow_dashboard_changes"] is True
+    assert client.get("/api/settings").get_json()[
+        "allow_dashboard_changes"
+    ] is True
+
+
+def test_settings_post_verification_unavailable_returns_503(settings):
+    ha = FakeAdminHA(error=HAError("down"))
+    app = server.create_app(settings, ha=ha)
+    response = app.test_client().post(
+        "/api/settings",
+        json={"allow_dashboard_changes": True},
+        headers=ADMIN_HEADERS,
+    )
+    assert response.status_code == 503
+
+
+def test_settings_post_rejects_extra_fields(client):
+    response = client.post(
+        "/api/settings",
+        json={"allow_dashboard_changes": True, "other": 1},
+        headers=ADMIN_HEADERS,
+    )
+    assert response.status_code == 400
+
+
+def test_settings_disable_requires_admin(settings):
+    app = server.create_app(settings, ha=FakeAdminHA(True))
+    client = app.test_client()
+    client.post(
+        "/api/settings",
+        json={"allow_dashboard_changes": True},
+        headers=ADMIN_HEADERS,
+    )
+
+    response = client.post(
+        "/api/settings",
+        json={"allow_dashboard_changes": False},
+        headers=NONADMIN_HEADERS,
+    )
+    assert response.status_code == 403
+    assert client.get("/api/settings").get_json()[
+        "allow_dashboard_changes"
+    ] is True
+
+
+def test_settings_survive_app_recreate(settings):
+    app = server.create_app(settings, ha=FakeAdminHA(True))
+    app.test_client().post(
+        "/api/settings",
+        json={"allow_dashboard_changes": True},
+        headers=ADMIN_HEADERS,
+    )
+
+    second = server.create_app(settings, ha=FakeAdminHA(True))
+    assert second.test_client().get("/api/settings").get_json()[
+        "allow_dashboard_changes"
+    ] is True
+
+
+def test_index_injects_dashboard_state(settings):
+    app = server.create_app(settings, ha=FakeAdminHA(True))
+    html = app.test_client().get("/", headers=ADMIN_HEADERS).get_data(
+        as_text=True
+    )
+    assert 'data-can-manage="1"' in html
+    assert "AI can make mistakes" in html
+    assert "Cytech is not responsible" in html
+    assert 'id="allow-dashboard-changes"' in html
+
+
+def test_index_non_admin_is_read_only(client):
+    html = client.get("/").get_data(as_text=True)
+    assert 'data-can-manage="0"' in html
+
+
+def test_chat_passes_actor_and_cancelled(settings):
+    app = server.create_app(settings, ha=FakeAdminHA(True))
+    captured = {}
+
+    def fake_run(session, text, emit, **kwargs):
+        captured.update(kwargs)
+        emit({"type": "text", "text": "ok"})
+
+    app.extensions["cytech_agent"].run = fake_run
+    response = app.test_client().post(
+        "/api/chat", json={"message": "hello"}, headers=ADMIN_HEADERS
+    )
+    response.get_data()
+
+    assert captured["actor_is_admin"] is True
+    assert captured["actor_user_id"] == "user-1"
+    assert callable(captured["is_cancelled"])
+
+
+def test_chat_non_admin_still_streams(client):
+    captured = {}
+
+    def fake_run(session, text, emit, **kwargs):
+        captured.update(kwargs)
+        emit({"type": "text", "text": "ok"})
+
+    client.application.extensions["cytech_agent"].run = fake_run
+    response = client.post("/api/chat", json={"message": "hello"})
+    body = response.get_data(as_text=True)
+
+    assert "event: text" in body
+    assert captured["actor_is_admin"] is False

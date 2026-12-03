@@ -100,6 +100,74 @@ def make_agent(settings, factory):
     return agent
 
 
+def test_run_passes_dashboard_context(monkeypatch):
+    captured = []
+
+    def fake_begin(
+        client,
+        notify,
+        policy=None,
+        actor_is_admin=False,
+        is_cancelled=None,
+        actor_user_id="",
+    ):
+        captured.append((policy, actor_is_admin, is_cancelled, actor_user_id))
+
+    monkeypatch.setattr("agent.tools.begin_turn", fake_begin)
+    settings = make_settings()
+    runner = FakeRunner([message([text_block("Hi")], "end_turn")])
+    factory = FakeRunnerFactory([runner])
+    policy = SimpleNamespace(allow_dashboard_changes=True)
+    agent = Agent(settings, ha=object(), dashboard_policy=policy)
+    agent._client = FakeClient(factory)
+    cancelled = lambda: False
+
+    agent.run(
+        Session(),
+        "hi",
+        lambda event: None,
+        actor_is_admin=True,
+        is_cancelled=cancelled,
+        actor_user_id="user-1",
+    )
+
+    assert captured[0] == (policy, True, cancelled, "user-1")
+
+
+def test_retry_passes_dashboard_context_again(monkeypatch):
+    captured = []
+
+    def fake_begin(
+        client,
+        notify,
+        policy=None,
+        actor_is_admin=False,
+        is_cancelled=None,
+        actor_user_id="",
+    ):
+        captured.append((actor_is_admin, actor_user_id))
+
+    monkeypatch.setattr("agent.tools.begin_turn", fake_begin)
+    settings = make_settings()
+    factory = FakeRunnerFactory(
+        [
+            FakeRunner([], raises=ValueError("bad tool input")),
+            FakeRunner([message([text_block("Hi")], "end_turn")]),
+        ]
+    )
+    agent = make_agent(settings, factory)
+
+    agent.run(
+        Session(),
+        "hi",
+        lambda event: None,
+        actor_is_admin=True,
+        actor_user_id="user-1",
+    )
+
+    assert captured == [(True, "user-1"), (True, "user-1")]
+
+
 def test_successful_turn(settings=None):
     settings = settings or make_settings()
     runner = FakeRunner([message([text_block("Hello")], "end_turn")])

@@ -73,9 +73,10 @@ need an administrator account.
 - Manual install: Settings → Apps → Install App → ⋮ → Repositories → add
   `https://github.com/Cytech-Technology/ComfortHA-yaml`, then install Cytech AI
   Assistant.
-- The assistant is read-only. It explains and suggests; it cannot arm or
-  disarm, bypass zones, run scripts or services, change settings, edit
-  dashboards or write files.
+- The assistant is read-only for control and security. It cannot arm or
+  disarm, bypass zones, run scripts or services, change settings or write
+  files. An administrator may allow it to create and save the owner's own
+  storage-mode dashboards, with confirmation and an AI-mistake warning.
 
 ## Adding your own Home Assistant features
 

@@ -179,6 +179,55 @@ body {
   }
 }
 
+.dashboard-banner {
+  display: block;
+}
+
+.dashboard-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dashboard-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dashboard-toggle input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.dashboard-toggle input:disabled {
+  cursor: default;
+}
+
+.dashboard-warning {
+  margin: 8px 0 0;
+}
+
+.dashboard-help {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.dashboard-state {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.dashboard-state.error {
+  color: var(--error-text);
+}
+
 /* ---- conversation ------------------------------------------------- */
 
 .conversation {

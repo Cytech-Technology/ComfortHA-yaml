@@ -12,7 +12,9 @@
   data-base="{{ base }}"
   data-model="{{ model }}"
   data-configured="{{ '1' if configured else '0' }}"
-  data-ha-configured="{{ '1' if ha_configured else '0' }}">
+  data-ha-configured="{{ '1' if ha_configured else '0' }}"
+  data-allow-dashboard-changes="{{ '1' if allow_dashboard_changes else '0' }}"
+  data-can-manage="{{ '1' if can_manage else '0' }}">
   <div class="app">
     <header class="topbar">
       <div class="brand">
@@ -29,7 +31,7 @@
         <div class="brand-text">
           <h1>Cytech AI Assistant</h1>
           <p class="subtitle">
-            Read-only help for your Comfort system
+            Comfort help and optional dashboard changes
             <span class="model-pill">{{ model_label }}</span>
             {% if version %}<span class="version-pill">v{{ version }}</span>{% endif %}
           </p>
@@ -39,6 +41,25 @@
     </header>
 
     <div id="setup-banner" class="banner banner-warning" hidden></div>
+
+    <section id="dashboard-settings" class="banner banner-warning dashboard-banner" hidden>
+      <div class="dashboard-row">
+        <label class="dashboard-toggle">
+          <input type="checkbox" id="allow-dashboard-changes"
+                 aria-describedby="dashboard-warning dashboard-help">
+          <span>Allow dashboard changes</span>
+        </label>
+        <span id="dashboard-state" class="dashboard-state" role="status"></span>
+      </div>
+      <p id="dashboard-warning" class="dashboard-warning">
+        When this is on, the AI can create and save your own Home Assistant
+        dashboards. It will ask you to confirm the exact change in chat before
+        saving. The AI can make mistakes. Cytech is not responsible for
+        dashboard changes or for anything that stops working after a change.
+        You can turn this off at any time.
+      </p>
+      <p id="dashboard-help" class="dashboard-help"></p>
+    </section>
 
     <div id="first-run" class="banner banner-info" hidden>
       <p>
@@ -55,9 +76,11 @@
         <p>
           Ask about your Comfort alarm, zones, battery, or system health — or
           general Home Assistant topics such as dashboards and integrations. I
-          can read the current state and logs of this Home Assistant, but I
-          cannot change anything. Answers are limited by a daily and monthly AI
-          allowance.
+          can read the current state and logs of this Home Assistant. When an
+          administrator allows dashboard changes and you confirm, I can create
+          and save your own custom dashboards. I cannot arm or disarm the alarm,
+          run services, or change other settings. Answers are limited by a
+          daily and monthly AI allowance.
         </p>
         <div class="suggestions">
           <button type="button" class="suggestion">Is my alarm in trouble?</button>
@@ -87,8 +110,8 @@
       <div class="meta">
         <span id="usage" class="usage" hidden></span>
         <span class="disclaimer">
-          AI answers can be wrong. Never enter passwords, alarm codes, or
-          remote-access links.
+          AI answers and dashboard changes can be wrong. Never enter passwords,
+          alarm codes, or remote-access links.
         </span>
       </div>
     </footer>

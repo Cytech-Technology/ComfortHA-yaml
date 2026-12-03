@@ -36,9 +36,12 @@ class Session:
 
 
 class Agent:
-    def __init__(self, settings: Settings, ha: HAClient) -> None:
+    def __init__(
+        self, settings: Settings, ha: HAClient, dashboard_policy=None
+    ) -> None:
         self.settings = settings
         self.ha = ha
+        self.dashboard_policy = dashboard_policy
         self._client = anthropic.Anthropic(
             api_key=settings.installation_token or "unconfigured",
             base_url=settings.proxy_url,
@@ -48,7 +51,15 @@ class Agent:
 
     # ---- public entry point -------------------------------------------
 
-    def run(self, session: Session, user_text: str, emit) -> None:
+    def run(
+        self,
+        session: Session,
+        user_text: str,
+        emit,
+        actor_is_admin: bool = False,
+        is_cancelled=None,
+        actor_user_id: str = "",
+    ) -> None:
         if not self.settings.configured:
             raise UserError(
                 "This assistant is not set up yet. Ask your installer for an "
@@ -72,7 +83,14 @@ class Agent:
 
             session.messages.append({"role": "user", "content": user_text})
             session.turns += 1
-            tools.begin_turn(self.ha, emit)
+            tools.begin_turn(
+                self.ha,
+                emit,
+                self.dashboard_policy,
+                actor_is_admin,
+                is_cancelled,
+                actor_user_id,
+            )
             started = time.monotonic()
             attempts = 0
 
@@ -95,7 +113,14 @@ class Agent:
                         session.messages.append(
                             {"role": "user", "content": user_text}
                         )
-                        tools.begin_turn(self.ha, emit)
+                        tools.begin_turn(
+                            self.ha,
+                            emit,
+                            self.dashboard_policy,
+                            actor_is_admin,
+                            is_cancelled,
+                            actor_user_id,
+                        )
                         emit(
                             {
                                 "type": "status",
