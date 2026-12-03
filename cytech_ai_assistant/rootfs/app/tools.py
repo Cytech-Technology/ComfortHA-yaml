@@ -1092,6 +1092,8 @@ def _editable_reason(entry: dict, actor_admin: bool) -> str | None:
     dashboard_id = str(entry.get("id") or "").lower()
     if url_path in _DENIED_URL_PATHS or dashboard_id in _DENIED_IDS:
         return "managed by Cytech or Home Assistant"
+    if url_path in _RESERVED_URL_PATHS:
+        return "built-in Home Assistant panel"
     if entry.get("require_admin") is True and not actor_admin:
         return "administrator-only"
     return None

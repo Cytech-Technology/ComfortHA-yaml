@@ -144,6 +144,14 @@ def test_list_works_when_gate_is_off():
     assert "url_path=my-home" in tools.list_dashboards()
 
 
+def test_list_marks_builtin_map_not_editable():
+    bind(make_ha())
+    text = tools.list_dashboards()
+    line = next(line for line in text.splitlines() if "url_path=map" in line)
+    assert "editable=no" in line
+    assert "built-in Home Assistant panel" in line
+
+
 def test_list_hides_admin_only_dashboard_from_non_admin():
     dashboards = BASE_DASHBOARDS + [
         dashboard("admin-home", "Admin Home", require_admin=True)

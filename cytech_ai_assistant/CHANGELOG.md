@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.8
+
+- The dashboard list now marks built-in Home Assistant panels (for example
+  Your Map) as not editable instead of implying the assistant could change
+  them. Writes to those panels were already refused; this only corrects the
+  annotation.
+
 ## 0.1.7
 
 - The assistant can now create and save your own custom Home Assistant
