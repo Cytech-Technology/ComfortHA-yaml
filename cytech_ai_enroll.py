@@ -34,6 +34,7 @@ TOKEN_KEY = "CYTECH_AI_TOKEN"
 ATTEMPTS = int(os.environ.get("CYTECH_AI_ENROLL_ATTEMPTS", "3"))
 DELAY = float(os.environ.get("CYTECH_AI_ENROLL_DELAY", "20"))
 TIMEOUT = float(os.environ.get("CYTECH_AI_ENROLL_TIMEOUT", "30"))
+PREFER_ENV = os.environ.get("CYTECH_AI_RELAY_PREFER_ENV", "").strip() == "1"
 
 
 def log(message):
@@ -200,10 +201,20 @@ def main():
     if values.get(TOKEN_KEY, "").strip():
         log("already has a token")
         return 0
-    # first_boot passes the fleet-wide relay defaults in the environment;
-    # .cytech_secrets can still override them per unit (tests, migrations).
-    url = (values.get("CYTECH_AI_RELAY_URL", "").strip()
-           or os.environ.get("CYTECH_AI_RELAY_URL", "").strip())
+    # first_boot passes the chosen relay candidate in the environment and sets
+    # CYTECH_AI_RELAY_PREFER_ENV=1 (it has already applied any per-unit
+    # .cytech_secrets override). Without that flag, .cytech_secrets overrides
+    # the fleet default as before.
+    env_url = os.environ.get("CYTECH_AI_RELAY_URL", "").strip()
+    env_ip = os.environ.get("CYTECH_AI_RELAY_IP", "").strip()
+    if PREFER_ENV and env_url:
+        url = env_url
+        configured_ip = env_ip
+    else:
+        url = values.get("CYTECH_AI_RELAY_URL", "").strip() or env_url
+        configured_ip = (
+            values.get("CYTECH_AI_RELAY_IP", "").strip() or env_ip
+        )
     if not url:
         log("CYTECH_AI_RELAY_URL is not set")
         return 1
@@ -217,8 +228,7 @@ def main():
         return 1
     host = parsed.hostname
     port = parsed.port or 443
-    ip = resolve_ip(host, values.get("CYTECH_AI_RELAY_IP", "").strip()
-                    or os.environ.get("CYTECH_AI_RELAY_IP", "").strip())
+    ip = resolve_ip(host, configured_ip)
     if not ip:
         log("cannot find the relay in the tailnet -- is this unit online?")
         return 1
@@ -249,7 +259,7 @@ def main():
         log("attempt %d/%d: relay answered HTTP %s" % (attempt, ATTEMPTS, status))
         if status in (400, 401, 403, 404):
             break
-    log("enrollment failed (%s) -- first_boot will retry next boot" % last)
+    log("enrollment failed (%s) -- first_boot will try the next relay or retry next boot" % last)
     return 1
 
 

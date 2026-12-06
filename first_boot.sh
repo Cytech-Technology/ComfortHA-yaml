@@ -2052,6 +2052,14 @@ RELAY_DEFAULT_URL = os.environ.get(
     "CYTECH_AI_RELAY_URL_DEFAULT", "https://ems.tailad4a00.ts.net:8443"
 )
 RELAY_DEFAULT_IP = os.environ.get("CYTECH_AI_RELAY_IP_DEFAULT", "100.71.102.22")
+# Warm spare: tried automatically when the primary relay cannot enroll.
+RELAY_DEFAULT_URL_2 = os.environ.get(
+    "CYTECH_AI_RELAY_URL_2_DEFAULT",
+    "https://cytechoffice-2.tailad4a00.ts.net:8443",
+)
+RELAY_DEFAULT_IP_2 = os.environ.get(
+    "CYTECH_AI_RELAY_IP_2_DEFAULT", "100.99.68.120"
+)
 REPO = "https://github.com/Cytech-Technology/ComfortHA-yaml"
 SUFFIX = "_cytech_ai_assistant"
 KNOWN_MODELS = ("claude-sonnet-5-5", "claude-haiku-4-5")
@@ -2187,17 +2195,40 @@ def enroll(key, device_id):
     return result if isinstance(result, dict) else None
 
 
+def relay_candidates(values):
+    """Ordered relay candidates: per-unit override first, then fleet defaults."""
+    primary_url = values.get("CYTECH_AI_RELAY_URL", "").strip()
+    primary_ip = values.get("CYTECH_AI_RELAY_IP", "").strip()
+    secondary_url = values.get("CYTECH_AI_RELAY_URL_2", "").strip()
+    secondary_ip = values.get("CYTECH_AI_RELAY_IP_2", "").strip()
+    if not primary_url:
+        primary_url = RELAY_DEFAULT_URL
+        primary_ip = primary_ip or RELAY_DEFAULT_IP
+    if not secondary_url:
+        secondary_url = RELAY_DEFAULT_URL_2
+        secondary_ip = secondary_ip or RELAY_DEFAULT_IP_2
+    candidates = []
+    for url, ip in ((primary_url, primary_ip), (secondary_url, secondary_ip)):
+        if not url or any(url == existing[0] for existing in candidates):
+            continue
+        candidates.append((url, ip))
+    return candidates
+
+
 def enroll_via_relay(relay_url, relay_ip):
     """Run the relay helper inside the SSH add-on; its output carries no secret.
 
     The relay address is a fleet-wide default, not a secret, so it travels in
-    the remote command line. The helper prefers an override in
-    .cytech_secrets and falls back to these environment values.
+    the remote command line. first_boot has already applied any per-unit
+    .cytech_secrets override to the candidate, so tell the helper to prefer
+    these environment values instead of re-reading the override.
     """
-    remote = "CYTECH_AI_RELAY_URL=%s%s python3 %s" % (
-        shlex.quote(relay_url),
-        (" CYTECH_AI_RELAY_IP=" + shlex.quote(relay_ip)) if relay_ip else "",
-        ENROLL_HELPER,
+    remote = (
+        "CYTECH_AI_RELAY_URL=%s%s CYTECH_AI_RELAY_PREFER_ENV=1 python3 %s" % (
+            shlex.quote(relay_url),
+            (" CYTECH_AI_RELAY_IP=" + shlex.quote(relay_ip)) if relay_ip else "",
+            ENROLL_HELPER,
+        )
     )
     command = [
         "ssh", "-i", SSH_KEY, "-o", "StrictHostKeyChecking=no",
@@ -2230,9 +2261,8 @@ def main():
         return
     key = values.get("CYTECH_AI_PROVISION_KEY", "").strip()
     cached = values.get("CYTECH_AI_TOKEN", "").strip()
-    relay_url = values.get("CYTECH_AI_RELAY_URL", "").strip() or RELAY_DEFAULT_URL
-    relay_ip = values.get("CYTECH_AI_RELAY_IP", "").strip() or RELAY_DEFAULT_IP
-    if not key and not cached and not relay_url:
+    candidates = relay_candidates(values)
+    if not key and not cached and not candidates:
         return
     device_id = read_device_id()
     if not device_id:
@@ -2291,16 +2321,23 @@ def main():
     options = info.get("data", {}).get("options") or {} if info else {}
     token = str(options.get("installation_token") or "").strip() or cached
     if not token:
-        if relay_url:
-            log("enrolling %s via the Cytech relay" % device_id)
-            if enroll_via_relay(relay_url, relay_ip):
-                values = read_kv() or values
-                cached = values.get("CYTECH_AI_TOKEN", "").strip()
-                token = cached
-            if not token:
-                log("relay enrollment did not produce a token")
+        if candidates:
+            for index, (candidate_url, candidate_ip) in enumerate(candidates, 1):
+                log(
+                    "enrolling %s via the Cytech relay (candidate %d/%d)"
+                    % (device_id, index, len(candidates))
+                )
+                if enroll_via_relay(candidate_url, candidate_ip):
+                    values = read_kv() or values
+                    cached = values.get("CYTECH_AI_TOKEN", "").strip()
+                    token = cached
+                    if token:
+                        break
+                log("relay candidate %d did not produce a token" % index)
+        if not token and candidates:
+            log("relay enrollment did not produce a token")
         if not token and key:
-            if relay_url:
+            if candidates:
                 log("falling back to direct enrollment")
             log("enrolling %s" % device_id)
             enrollment = enroll(key, device_id)
