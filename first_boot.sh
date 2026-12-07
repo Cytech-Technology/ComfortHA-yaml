@@ -14,6 +14,26 @@ fi
 set -x
 echo "Starting Zero-Touch Deployment..."
 
+# Supervisor API transport. Calling the Supervisor with Core's
+# SUPERVISOR_TOKEN over TCP is deprecated and stops working in HA 2027.6;
+# from inside the Core container (where shell_command runs this script) the
+# Supervisor Unix socket is the supported route. Add-on containers never get
+# SUPERVISOR_SOCKET, so there the add-on's own token over TCP stays correct.
+# Usage: sup_curl <path> [curl args...]
+sup_curl() {
+  local path="$1" sock
+  shift
+  sock="${SUPERVISOR_SOCKET:-}"
+  if [ -z "$sock" ] || [ ! -S "$sock" ]; then
+    sock=/run/supervisor/supervisor/core/supervisor.sock
+  fi
+  if [ -S "$sock" ]; then
+    curl --unix-socket "$sock" "http://localhost${path}" "$@"
+  else
+    curl -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" "http://supervisor${path}" "$@"
+  fi
+}
+
 # Self-heal the update source. A unit whose CYTECH_MANIFEST_URL is not the
 # canonical `main` one cannot update at all: the retired `test` branch would
 # leave it on its old version reporting "up to date" (truthfully, relative to
@@ -305,7 +325,7 @@ PYEOF
       fi
     fi
     jq -n --arg ts "$(date +%s)" \
-      --arg msg "Data integrity issue detected on this device's SD card: ${DETAILS}${RESTORED_NOTE}" \
+      --arg msg "Data integrity issue detected on this device's storage: ${DETAILS}${RESTORED_NOTE}" \
       '{ts: $ts, message: $msg}' > /config/.cytech_integrity_alert
   else
     echo "Integrity check OK: configuration.yaml and all JSON .storage files parse correctly."
@@ -532,7 +552,8 @@ check_and_apply_updates() {
 # Restarts HA if the line was just added so the new config is loaded.
 # Uses the raw Supervisor API rather than the `ha` CLI: this function runs via
 # shell_command, i.e. inside Core's own container, which doesn't have `ha`
-# installed -- only curl and $SUPERVISOR_TOKEN, same as everywhere else here.
+# installed -- only curl and the Supervisor socket, same as everywhere else
+# here (see sup_curl at the top).
 ensure_packages_configured() {
   mkdir -p /config/packages
   if ! grep -q "^homeassistant:" /config/configuration.yaml 2>/dev/null; then
@@ -594,7 +615,7 @@ ensure_ssh_admin_access() {
   else
     AUTH_KEYS_JSON=$(jq -cn --arg a "$PUB_KEY" '[$a]')
   fi
-  SSH_INFO=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons/a0d7b954_ssh/info)
+  SSH_INFO=$(sup_curl /addons/a0d7b954_ssh/info -s)
   # watchdog is a TOP-LEVEL addon property, not an option -- nesting it inside
   # .data.options (a previous version of this function did) silently no-ops and
   # left watchdog:false. Send it at the top level alongside boot.
@@ -604,13 +625,13 @@ ensure_ssh_admin_access() {
     echo "$SSH_INFO" | jq --arg pw "$PASSWORD" --argjson keys "$AUTH_KEYS_JSON" \
       '.data.options | .ssh.password = $pw | .ssh.authorized_keys = $keys | {options: .}' \
       > /tmp/ssh_admin_opts.json
-    curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" -H "Content-Type: application/json" \
-         -d @/tmp/ssh_admin_opts.json http://supervisor/addons/a0d7b954_ssh/options
-    curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" -H "Content-Type: application/json" \
-         -d '{"boot": "auto", "watchdog": true}' http://supervisor/addons/a0d7b954_ssh/options
+    sup_curl /addons/a0d7b954_ssh/options -s -X POST -H "Content-Type: application/json" \
+         -d @/tmp/ssh_admin_opts.json
+    sup_curl /addons/a0d7b954_ssh/options -s -X POST -H "Content-Type: application/json" \
+         -d '{"boot": "auto", "watchdog": true}'
     echo "SSH addon credentials/boot config updated (persistent password, boot: auto, watchdog: on)."
   fi
-  curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons/a0d7b954_ssh/start > /dev/null 2>&1
+  sup_curl /addons/a0d7b954_ssh/start -s -X POST > /dev/null 2>&1
   # The options POST above only regenerates /etc/ssh/authorized_keys inside
   # the addon's OWN container the next time that container itself starts --
   # confirmed live that an options change does NOT propagate to an
@@ -668,8 +689,7 @@ wait_for_ssh_addon() {
     # and force Supervisor to build a new one from the options just POSTed.
     if [ "$i" -eq 6 ]; then
       echo "SSH addon still unreachable after 30s -- forcing a restart to pick up current options."
-      curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
-           http://supervisor/addons/a0d7b954_ssh/restart > /dev/null 2>&1
+      sup_curl /addons/a0d7b954_ssh/restart -s -X POST > /dev/null 2>&1
     fi
     sleep 5
     i=$((i + 1))
@@ -700,7 +720,7 @@ ensure_reset_watcher() {
   # other unexpected restart (host reboot, a genuine crash Supervisor's
   # watchdog restarts from).
   WATCHER_CMD="nohup sh -c 'while true; do if [ -n \"\$(find /config/.reset_requested -mmin -5 2>/dev/null)\" ]; then rm -f /config/.reset_requested; bash /config/dev_reset.sh >> /config/dev_reset_watcher.log 2>&1; elif [ -f /config/.reset_requested ]; then rm -f /config/.reset_requested; fi; sleep 5; done' >/config/dev_reset_watcher_boot.log 2>&1 &"
-  SSH_INFO=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons/a0d7b954_ssh/info)
+  SSH_INFO=$(sup_curl /addons/a0d7b954_ssh/info -s)
   ALREADY_CURRENT=$(echo "$SSH_INFO" | jq --arg cmd "$WATCHER_CMD" '.data.options.init_commands // [] | index($cmd) != null')
   if [ "$ALREADY_CURRENT" != "true" ]; then
     # Strip out any prior version of the watcher (matched by the stable
@@ -711,8 +731,8 @@ ensure_reset_watcher() {
     echo "$SSH_INFO" | jq --arg cmd "$WATCHER_CMD" \
       '.data.options | .init_commands = ((.init_commands // []) | map(select(contains("reset_requested") | not)) + [$cmd]) | {options: .}' \
       > /tmp/ssh_watcher_opts.json
-    curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" -H "Content-Type: application/json" \
-         -d @/tmp/ssh_watcher_opts.json http://supervisor/addons/a0d7b954_ssh/options
+    sup_curl /addons/a0d7b954_ssh/options -s -X POST -H "Content-Type: application/json" \
+         -d @/tmp/ssh_watcher_opts.json
     echo "SSH addon watcher init_command added/updated."
   else
     echo "SSH addon watcher init_command already up to date."
@@ -737,7 +757,7 @@ ensure_reset_watcher() {
 ensure_config_integrity_watcher() {
   local WATCHER_CMD SSH_INFO ALREADY_CURRENT
   WATCHER_CMD="nohup sh -c 'while true; do python3 /config/cytech_integrity_check.py >> /config/cytech_integrity_watcher.log 2>&1; sleep 300; done' >/config/cytech_integrity_watcher_boot.log 2>&1 &"
-  SSH_INFO=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons/a0d7b954_ssh/info)
+  SSH_INFO=$(sup_curl /addons/a0d7b954_ssh/info -s)
   ALREADY_CURRENT=$(echo "$SSH_INFO" | jq --arg cmd "$WATCHER_CMD" '.data.options.init_commands // [] | index($cmd) != null')
   if [ "$ALREADY_CURRENT" != "true" ]; then
     # Strip out any prior version of the watcher (matched by the stable
@@ -748,8 +768,8 @@ ensure_config_integrity_watcher() {
     echo "$SSH_INFO" | jq --arg cmd "$WATCHER_CMD" \
       '.data.options | .init_commands = ((.init_commands // []) | map(select(contains("cytech_integrity_check.py") | not)) + [$cmd]) | {options: .}' \
       > /tmp/integrity_watcher_opts.json
-    curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" -H "Content-Type: application/json" \
-         -d @/tmp/integrity_watcher_opts.json http://supervisor/addons/a0d7b954_ssh/options
+    sup_curl /addons/a0d7b954_ssh/options -s -X POST -H "Content-Type: application/json" \
+         -d @/tmp/integrity_watcher_opts.json
     echo "SSH addon config-integrity watcher init_command added/updated."
   else
     echo "SSH addon config-integrity watcher init_command already up to date."
@@ -1818,7 +1838,7 @@ record_boot_event() {
 
 restart_core_planned() {
   touch /config/.cytech_planned_restart 2>/dev/null || true
-  curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/core/restart >/dev/null || true
+  sup_curl /core/restart -s -X POST >/dev/null || true
 }
 
 check_boot_storm() {
@@ -2027,15 +2047,24 @@ ensure_ai_assistant() {
     return 0
   fi
   python3 - << 'PYEOF_AI'
+import http.client
 import json
 import os
 import shlex
+import socket
 import subprocess
 import time
 import urllib.error
 import urllib.request
 
 SUPERVISOR = os.environ.get("CYTECH_SUPERVISOR_URL", "http://supervisor").rstrip("/")
+# Core's SUPERVISOR_TOKEN over TCP is deprecated and stops working in HA
+# 2027.6. Inside the Core container the Supervisor Unix socket is the
+# supported transport; add-on context and the offline harness (which sets
+# CYTECH_SUPERVISOR_URL) keep using the token path.
+SUPERVISOR_SOCKET = "" if os.environ.get("CYTECH_SUPERVISOR_URL") \
+    else (os.environ.get("SUPERVISOR_SOCKET")
+          or "/run/supervisor/supervisor/core/supervisor.sock")
 PROXY = (os.environ.get("CYTECH_AI_PROXY_URL") or "https://ai.cytech.biz").rstrip("/")
 MODEL = os.environ.get("CYTECH_AI_MODEL") or "claude-sonnet-5-5"
 SECRETS = os.environ.get("CYTECH_AI_SECRETS_FILE", "/config/.cytech_secrets")
@@ -2122,17 +2151,48 @@ def write_kv(key, value):
         return False
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection over the Supervisor's Unix socket."""
+
+    def __init__(self, socket_path, timeout=60):
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
 def supervisor(method, path, payload=None, timeout=60):
-    headers = {"Authorization": "Bearer " + os.environ.get("SUPERVISOR_TOKEN", "")}
     data = None
+    headers = {}
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(
-        SUPERVISOR + path, data=data, headers=headers, method=method
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        body = response.read()
+    if SUPERVISOR_SOCKET and os.path.exists(SUPERVISOR_SOCKET):
+        connection = _UnixHTTPConnection(SUPERVISOR_SOCKET, timeout=timeout)
+        try:
+            connection.request(method, path, body=data, headers=headers)
+            response = connection.getresponse()
+            body = response.read()
+            status = response.status
+            reason = response.reason
+            response_headers = response.getheaders()
+        finally:
+            connection.close()
+        if status >= 400:
+            raise urllib.error.HTTPError(
+                "http://localhost" + path, status, reason, response_headers, None
+            )
+    else:
+        headers["Authorization"] = "Bearer " + os.environ.get("SUPERVISOR_TOKEN", "")
+        request = urllib.request.Request(
+            SUPERVISOR + path, data=data, headers=headers, method=method
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read()
     return json.loads(body.decode("utf-8", "replace")) if body else {}
 
 
@@ -2612,15 +2672,15 @@ ensure_email_secrets() {
 # fully blocked.
 ensure_resilient_dns() {
   local GATEWAY_DNS DESIRED CURRENT
-  GATEWAY_DNS=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/network/info \
+  GATEWAY_DNS=$(sup_curl /network/info -s \
     | jq -r '.data.interfaces[]? | select(.primary == true) | .ipv4.nameservers[0] // empty' 2>/dev/null)
   [ -z "$GATEWAY_DNS" ] && return 0
   DESIRED=$(jq -cn --arg gw "dns://${GATEWAY_DNS}" '[$gw, "dns://1.1.1.1", "dns://8.8.8.8"] | unique')
-  CURRENT=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/dns/info)
+  CURRENT=$(sup_curl /dns/info -s)
   if [ "$DESIRED" != "$(echo "$CURRENT" | jq -c '.data.servers // [] | unique')" ] \
       || [ "$(echo "$CURRENT" | jq -r '.data.fallback')" != "false" ]; then
-    curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" -H "Content-Type: application/json" \
-      -d "{\"servers\": ${DESIRED}, \"fallback\": false}" http://supervisor/dns/options
+    sup_curl /dns/options -s -X POST -H "Content-Type: application/json" \
+      -d "{\"servers\": ${DESIRED}, \"fallback\": false}"
     echo "DNS servers set to plain (port 53) resolution, hardcoded DoT fallback disabled: ${DESIRED}"
   fi
 }
@@ -2715,8 +2775,7 @@ PYEOF
 addon_version_at_least() {
   local want="$1" have
   local versions
-  versions=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
-    http://supervisor/addons 2>/dev/null \
+  versions=$(sup_curl /addons -s 2>/dev/null \
     | jq -r '.data.addons[]? | select(.slug | endswith("_cytech_comfort_mqtt")) | .version // empty' 2>/dev/null)
   [ -n "$versions" ] || return 1
   while IFS= read -r have; do
@@ -2877,7 +2936,7 @@ if [ -f /config/.zero_touch_completed ]; then
   check_config_integrity
   if [ "$CONFIG_RESTORED" = "1" ]; then
     echo "Configuration restored from snapshot -- restarting HA to load it."
-    curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/core/restart >/dev/null
+    sup_curl /core/restart -s -X POST >/dev/null
     exit 0
   fi
   ensure_resilient_dns
@@ -3108,7 +3167,7 @@ if [ -f /config/.dev_reset_mode ] || [ -n "$EXISTING_FULL_DNS" ]; then
   fi
   # Ensure addon is running (dev_reset.sh does not stop it; an interrupted
   # run may have left it in any state)
-  curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons/a0d7b954_tailscale/start 2>/dev/null || true
+  sup_curl /addons/a0d7b954_tailscale/start -s -X POST 2>/dev/null || true
   sleep 15
   ACTUAL_FULL_DNS=$(ssh -i /config/.ssh/id_rsa -o StrictHostKeyChecking=no root@a0d7b954-ssh \
     "docker exec app_a0d7b954_tailscale /opt/tailscale status --json" \
@@ -3118,14 +3177,14 @@ else
   # Production path: no existing identity to reuse — wipe state so each
   # cloned SD card gets a unique node identity.
   echo "Clearing Tailscale state for fresh node identity..."
-  curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons/a0d7b954_tailscale/stop
+  sup_curl /addons/a0d7b954_tailscale/stop -s -X POST
   sleep 8
   ssh -i /config/.ssh/id_rsa -o StrictHostKeyChecking=no root@a0d7b954-ssh \
     "docker run --rm --entrypoint sh \
       -v /mnt/data/supervisor/apps/data/a0d7b954_tailscale:/tsdata \
       \$(docker inspect homeassistant --format '{{.Config.Image}}') \
       -c 'rm -f /tsdata/tailscaled.state && rm -rf /tsdata/state && echo cleared'"
-  curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons/a0d7b954_tailscale/start
+  sup_curl /addons/a0d7b954_tailscale/start -s -X POST
   sleep 20
 
   echo "Authenticating Tailscale with fresh identity..."

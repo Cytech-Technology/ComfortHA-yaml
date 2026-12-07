@@ -34,6 +34,26 @@
 # card is written to /config/.cytech_ai_result as JSON {ts,status,message}.
 exec >> /config/cytech_ai.log 2>&1
 
+# Supervisor API transport. Calling the Supervisor with Core's
+# SUPERVISOR_TOKEN over TCP is deprecated and stops working in HA 2027.6;
+# from inside the Core container (where shell_command runs this script) the
+# Supervisor Unix socket is the supported route. Add-on containers never get
+# SUPERVISOR_SOCKET, so there the add-on's own token over TCP stays correct.
+# Usage: sup_curl <path> [curl args...]
+sup_curl() {
+  local path="$1" sock
+  shift
+  sock="${SUPERVISOR_SOCKET:-}"
+  if [ -z "$sock" ] || [ ! -S "$sock" ]; then
+    sock=/run/supervisor/supervisor/core/supervisor.sock
+  fi
+  if [ -S "$sock" ]; then
+    curl --unix-socket "$sock" "http://localhost${path}" "$@"
+  else
+    curl -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" "http://supervisor${path}" "$@"
+  fi
+}
+
 RESULT=/config/.cytech_ai_result
 PENDING=/config/.cytech_register_pending
 LOCK=/tmp/.cytech_ai_enable.lock
@@ -57,7 +77,7 @@ PY
 }
 
 AI_SLUG_OF() {
-  curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons \
+  sup_curl /addons -s \
     | jq -r '.data.addons[]? | select(.slug | endswith("_cytech_ai_assistant")) | .slug' \
     | head -n1
 }
@@ -74,22 +94,18 @@ if [ "${1:-}" = "--disable" ]; then
   rm -f /config/.cytech_ai_enabled "$PENDING"
   AI_SLUG=$(AI_SLUG_OF)
   if [ -n "$AI_SLUG" ]; then
-    curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
-      "http://supervisor/addons/${AI_SLUG}/stop" >/dev/null
+    sup_curl "/addons/${AI_SLUG}/stop" -s -X POST >/dev/null
     # Forget the per-unit token so a later Enable enrolls a fresh one. Keep
     # the other options (proxy, model) exactly as they are.
-    PAYLOAD=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
-      "http://supervisor/addons/${AI_SLUG}/info" \
+    PAYLOAD=$(sup_curl "/addons/${AI_SLUG}/info" -s \
       | jq -c '(.data.options // {}) | .installation_token = "" | {options: ., ingress_panel: false}')
-    if ! curl -sf -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
-      -H "Content-Type: application/json" -d "$PAYLOAD" \
-      "http://supervisor/addons/${AI_SLUG}/options" >/dev/null; then
+    if ! sup_curl "/addons/${AI_SLUG}/options" -sf -X POST \
+      -H "Content-Type: application/json" -d "$PAYLOAD" >/dev/null; then
       # Older Supervisors reject ingress_panel at the top level; the token
       # still has to go.
       PAYLOAD=$(printf '%s' "$PAYLOAD" | jq -c 'del(.ingress_panel)')
-      curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
-        -H "Content-Type: application/json" -d "$PAYLOAD" \
-        "http://supervisor/addons/${AI_SLUG}/options" >/dev/null
+      sup_curl "/addons/${AI_SLUG}/options" -s -X POST \
+        -H "Content-Type: application/json" -d "$PAYLOAD" >/dev/null
     fi
   fi
   python3 - <<'PY'
@@ -111,10 +127,9 @@ if len(kept) != len(lines):
 PY
   # An update-available alert no longer applies once the assistant is off;
   # clear it so it cannot sit on top of the offer card.
-  curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+  sup_curl /core/api/services/persistent_notification/dismiss -s -X POST \
     -H "Content-Type: application/json" \
-    -d '{"notification_id":"cytech_ai_assistant_update"}' \
-    http://supervisor/core/api/services/persistent_notification/dismiss >/dev/null
+    -d '{"notification_id":"cytech_ai_assistant_update"}' >/dev/null
   set_result "disabled" "The Cytech AI Assistant is turned off."
   echo "Cytech AI Assistant disabled."
   exit 0

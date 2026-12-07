@@ -7,17 +7,37 @@
 exec >> /config/cytech_update.log 2>&1
 echo "=== disable_remote_support.sh $(date) ==="
 
+# Supervisor API transport. This script runs both in the Core container (the
+# toggle/timer shell_command) and inside the SSH add-on (first_boot.sh's
+# alert-email activation). Core uses the Supervisor Unix socket because
+# token-over-TCP with Core's SUPERVISOR_TOKEN is deprecated (stops in HA
+# 2027.6); the add-on, which never gets SUPERVISOR_SOCKET, keeps using its own
+# token. Usage: sup_curl <path> [curl args...]
+sup_curl() {
+  local path="$1" sock
+  shift
+  sock="${SUPERVISOR_SOCKET:-}"
+  if [ -z "$sock" ] || [ ! -S "$sock" ]; then
+    sock=/run/supervisor/supervisor/core/supervisor.sock
+  fi
+  if [ -S "$sock" ]; then
+    curl --unix-socket "$sock" "http://localhost${path}" "$@"
+  else
+    curl -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" "http://supervisor${path}" "$@"
+  fi
+}
+
 rm -f /config/.remote_support_expires_at
 
 PUB_KEY=$(cat /config/.ssh/id_rsa.pub 2>/dev/null)
 AUTH_KEYS_JSON=$(jq -cn --arg a "$PUB_KEY" '[$a]')
 
-SSH_INFO=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons/a0d7b954_ssh/info)
+SSH_INFO=$(sup_curl /addons/a0d7b954_ssh/info -s)
 echo "$SSH_INFO" | jq --argjson keys "$AUTH_KEYS_JSON" \
   '.data.options | .ssh.authorized_keys = $keys | {options: .}' \
   > /tmp/remote_support_opts.json
-curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" -H "Content-Type: application/json" \
-     -d @/tmp/remote_support_opts.json http://supervisor/addons/a0d7b954_ssh/options
+sup_curl /addons/a0d7b954_ssh/options -s -X POST -H "Content-Type: application/json" \
+     -d @/tmp/remote_support_opts.json
 
 # See enable_remote_support.sh -- the options POST alone doesn't take effect
 # on an already-running addon, so directly overwrite the live file too.

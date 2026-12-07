@@ -47,7 +47,7 @@ On the **Config Files** page:
 - **Remote Support Access** — turns on a 10-hour window in which Cytech support
   can connect remotely for troubleshooting. It switches itself off
   automatically after 10 hours.
-- **System Health** — SD Card rows (**Card Errors**, **Write Test**,
+- **System Health** — Storage rows (**Card Errors**, **Write Test**,
   **Warnings**, **Config Check**), a **Network** line and **Check Network Port**
   button.
 - **Alerts** — **My Email for Alerts** (type your email here), **Register with
@@ -72,18 +72,18 @@ On the **Config Files** page:
 
 ## 4. What the warnings mean and what to do
 
-### SD card warnings (the most important ones)
+### Storage warnings (SD card or eMMC — the most important ones)
 
-Your system's storage card holds the whole system. The system checks it every
+Your system's boot storage (SD card or eMMC) holds the whole system. The system checks it every
 hour and runs a small write test once a day.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| Popup **"SD card problem detected"** — or Card Errors shows **FAIL** | The system found error messages from the storage card in its logs. The card may be wearing out. | **Make a backup NOW**: Settings → System → Backups, save it to your PC or Google Drive. Then contact support@cytech.biz. Do **not** install a pending Home Assistant update. |
-| Popup **"SD card write test failed"** — or Write Test shows **FAIL** | The daily read/write test on the card did not complete correctly. The card may be failing. | Same as above: **back up now**, contact support, no Home Assistant update. |
+| Popup **"Storage problem detected"** — or Card Errors shows **FAIL** | The system found error messages from the boot storage (SD card or eMMC) in its logs. The storage may be wearing out. | **Make a backup NOW**: Settings → System → Backups, save it to your PC or Google Drive. Then contact support@cytech.biz. Do **not** install a pending Home Assistant update. |
+| Popup **"Storage write test failed"** — or Write Test shows **FAIL** | The daily read/write test on the boot storage did not complete correctly. The storage may be failing. | Same as above: **back up now**, contact support, no Home Assistant update. |
 | Popup **"Repeated restarts detected"** — or Warnings shows **REPEATED_RESTARTS** | The system restarted several times in 24 hours. If *you* did not restart it, the card may be failing. | If you did restart it yourself, you can press **Dismiss Warning** to clear the notice. If not, treat it like the card warnings above: back up, contact support. |
 
-In every card warning, following the on-screen advice is the safe path. A card
+In every storage warning, following the on-screen advice is the safe path. A card
 that fails completely takes the system's only copy with it — that is why the
 backup step matters.
 

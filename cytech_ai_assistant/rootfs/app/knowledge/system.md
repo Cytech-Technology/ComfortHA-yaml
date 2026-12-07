@@ -38,7 +38,7 @@ need an administrator account.
   version; Skip declines it.
 - **Remote Support Access** — a 10-hour window in which Cytech support can
   connect remotely. It switches itself off automatically.
-- **System Health** — SD Card rows Card Errors, Write Test, Warnings and Config
+- **System Health** — Storage rows Card Errors, Write Test, Warnings and Config
   Check; the Network line and Check Network Port button. Warning meanings and
   safe actions are in the Comfort reference.
 - **Alerts** — My Email for Alerts, Register with Cytech and Send Test Email.

@@ -48,6 +48,26 @@
 # once at provisioning; never in this repo), and any failure here
 # (missing config, offline, endpoint error) never affects the owner-facing
 # outcome of the Register press.
+# Supervisor API transport. Calling the Supervisor with Core's
+# SUPERVISOR_TOKEN over TCP is deprecated and stops working in HA 2027.6;
+# from inside the Core container (where shell_command runs this script) the
+# Supervisor Unix socket is the supported route. Add-on containers never get
+# SUPERVISOR_SOCKET, so there the add-on's own token over TCP stays correct.
+# Usage: sup_curl <path> [curl args...]
+sup_curl() {
+  local path="$1" sock
+  shift
+  sock="${SUPERVISOR_SOCKET:-}"
+  if [ -z "$sock" ] || [ ! -S "$sock" ]; then
+    sock=/run/supervisor/supervisor/core/supervisor.sock
+  fi
+  if [ -S "$sock" ]; then
+    curl --unix-socket "$sock" "http://localhost${path}" "$@"
+  else
+    curl -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" "http://supervisor${path}" "$@"
+  fi
+}
+
 EMAIL="${1:-}"
 DRY="${2:-}"
 REQUEST=/config/.cytech_ai_owner_email_request
@@ -70,9 +90,11 @@ fi
 # actually changed) AFTER the mail + state are persisted -- never after a
 # restart, which would kill this script mid-flight.
 OUT=$(python3 - "$EMAIL" "$DRY" << 'PYEOF' 2>&1
+import http.client
 import json
 import os
 import re
+import socket
 import sys
 import smtplib
 import time
@@ -164,19 +186,51 @@ if os.path.exists('/config/.cytech_version'):
     with open('/config/.cytech_version') as f:
         FW = f.read().strip()
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection over the Supervisor's Unix socket."""
+
+    def __init__(self, socket_path, timeout=10):
+        super().__init__('localhost', timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+def supervisor_addons():
+    # Core's SUPERVISOR_TOKEN over TCP is deprecated (stops in HA 2027.6).
+    # Inside Core the Supervisor Unix socket is the supported transport; the
+    # token path stays for add-on context and older HA versions.
+    socket_path = (os.environ.get('SUPERVISOR_SOCKET')
+                   or '/run/supervisor/supervisor/core/supervisor.sock')
+    if socket_path and os.path.exists(socket_path):
+        connection = _UnixHTTPConnection(socket_path)
+        try:
+            connection.request('GET', '/addons')
+            body = connection.getresponse().read()
+        finally:
+            connection.close()
+        return json.loads(body.decode('utf-8', 'replace')).get('data', {}).get('addons', [])
+    token = os.environ.get('SUPERVISOR_TOKEN', '')
+    if not token:
+        return []
+    req = urllib.request.Request(
+        'http://supervisor/addons',
+        headers={'Authorization': 'Bearer ' + token})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.load(resp).get('data', {}).get('addons', [])
+
+
 COMFORT_APP = ''
 try:
-    SUPERVISOR_TOKEN = os.environ.get('SUPERVISOR_TOKEN', '')
-    if SUPERVISOR_TOKEN:
-        req = urllib.request.Request(
-            'http://supervisor/addons',
-            headers={'Authorization': 'Bearer ' + SUPERVISOR_TOKEN})
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            ADDONS = json.load(resp).get('data', {}).get('addons', [])
-        COMFORT_APP = ', '.join(
-            str(a.get('version') or '') for a in ADDONS
-            if str(a.get('slug') or '').endswith('_cytech_comfort_mqtt')
-            and a.get('version'))
+    ADDONS = supervisor_addons()
+    COMFORT_APP = ', '.join(
+        str(a.get('version') or '') for a in ADDONS
+        if str(a.get('slug') or '').endswith('_cytech_comfort_mqtt')
+        and a.get('version'))
 except Exception:
     COMFORT_APP = ''
 
@@ -226,7 +280,7 @@ msg.set_content(
     'System: %s\n'
     'Config files version: %s\n'
     'Comfort app version: %s\n\n'
-    'Alert emails from this system (e.g. SD card trouble, restart loops) '
+    'Alert emails from this system (e.g. storage trouble, restart loops) '
     'will be sent to:\n'
     '%s\n\n'
     'If you are not the owner of this system, no action is needed -- you can '
@@ -309,5 +363,5 @@ if echo "$RESULT" | grep -qE "written|removed"; then
   # doesn't count it toward Repeated Restarts -- an owner pressing Register is
   # not an instability signal.
   touch /config/.cytech_planned_restart 2>/dev/null || true
-  curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/core/restart >/dev/null || true
+  sup_curl /core/restart -s -X POST >/dev/null || true
 fi

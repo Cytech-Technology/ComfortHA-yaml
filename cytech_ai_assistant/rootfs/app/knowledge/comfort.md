@@ -109,17 +109,17 @@ like a wired input.
 - `binary_sensor.cytech_sd_trouble` — consolidated storage-card trouble flag.
 
 Cytech health is about the Home Assistant device, not the alarm panel. A
-Comfort `Trouble` status does not mean the SD card is failing, and vice versa.
+Comfort `Trouble` status does not mean the boot storage (SD card or eMMC) is failing, and vice versa.
 
 ## Playbooks
 
 ### Storage-card warning (highest priority)
 
 Symptoms: `sensor.cytech_sd_card_status = FAIL`, `sensor.cytech_sd_canary =
-FAIL`, popup "SD card problem detected" or "SD card write test failed".
+FAIL`, popup "Storage problem detected" or "Storage write test failed".
 
 1. Back up now: Settings → System → Backups, save the backup off the device
-   (PC or cloud). The card holds the system's only copy.
+   (PC or cloud). The storage holds the system's only copy.
 2. Do not install a pending Home Assistant update. It writes heavily and can
    worsen a failing card.
 3. Cytech has already been emailed automatically; reply to that email or write

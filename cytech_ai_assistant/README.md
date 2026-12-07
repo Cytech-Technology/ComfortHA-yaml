@@ -22,7 +22,7 @@ This App answers owner and installer questions such as:
 - "Is my alarm in trouble?" — checks the raw Comfort status, not just the
   alarm panel entity that shows `disarmed` for Trouble and Alert.
 - "Which zones are open?"
-- "How is my system health?" — battery, SD card, restarts, network.
+- "How is my system health?" — battery, storage (SD card or eMMC), restarts, network.
 - "Help me design a dashboard" — with an administrator's permission and your
   confirmation, the App can create and save your own custom dashboard; it never
   touches the Cytech pages or the built-in Overview.

@@ -4,6 +4,26 @@ exec >> /config/cytech_update.log 2>&1
 echo "=== cytech_update.sh $(date) ==="
 source /config/.cytech_secrets
 
+# Supervisor API transport. Calling the Supervisor with Core's
+# SUPERVISOR_TOKEN over TCP is deprecated and stops working in HA 2027.6;
+# from inside the Core container (where shell_command runs this script) the
+# Supervisor Unix socket is the supported route. Add-on containers never get
+# SUPERVISOR_SOCKET, so there the add-on's own token over TCP stays correct.
+# Usage: sup_curl <path> [curl args...]
+sup_curl() {
+  local path="$1" sock
+  shift
+  sock="${SUPERVISOR_SOCKET:-}"
+  if [ -z "$sock" ] || [ ! -S "$sock" ]; then
+    sock=/run/supervisor/supervisor/core/supervisor.sock
+  fi
+  if [ -S "$sock" ]; then
+    curl --unix-socket "$sock" "http://localhost${path}" "$@"
+  else
+    curl -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" "http://supervisor${path}" "$@"
+  fi
+}
+
 # Sensor STATE values are capped at 255 characters in HA and silently become
 # "unknown" past that; the "message" attribute (read via json_attributes)
 # has no such limit, so status text is written as JSON, not raw text.
@@ -20,9 +40,8 @@ notify() {
 restart_core_verified() {
   local CODE FALLBACK
   touch /config/.cytech_planned_restart 2>/dev/null || true
-  CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
-    -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
-    http://supervisor/core/restart 2>/dev/null)
+  CODE=$(sup_curl /core/restart -s -o /dev/null -w '%{http_code}' \
+    --max-time 10 -X POST 2>/dev/null)
   case "$CODE" in
     200|201|000)
       echo "HA restarting to apply dashboard/package/first_boot changes..."

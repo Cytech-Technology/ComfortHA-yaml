@@ -61,14 +61,14 @@ DEVICE_ID = os.environ.get('CY_DEVICE_ID', '/config/device_id.txt')
 LOG = os.environ.get('CY_ALERT_LOG', '/config/cytech_alerts.log')
 RESULT_DIR = os.environ.get('CY_RESULT_DIR', '/config')
 
-# kind -> (result file, subject, body prefix). The subject and body wording is
-# byte-identical to what the four automations sent through
-# notify.cytech_alert_support / notify.cytech_alert_email before v48a, and the
-# result files are the ones their command_line sensors already read.
+# kind -> (result file, subject, body prefix). The result files are the ones
+# the command_line sensors already read. v64 changed the media wording from
+# "SD card" to "storage" because the check now follows the boot device, which
+# may be an SD card or eMMC.
 KINDS = {
     'integrity': ('.cytech_integrity_alert', 'Cytech data integrity alert: %s', '%s: '),
-    'sdcard': ('.cytech_sdcard_result', 'Cytech SD card alert: %s', '%s: SD card problem: '),
-    'canary': ('.cytech_canary_result', 'Cytech SD canary alert: %s', '%s: SD canary failed: '),
+    'sdcard': ('.cytech_sdcard_result', 'Cytech storage alert: %s', '%s: storage problem: '),
+    'canary': ('.cytech_canary_result', 'Cytech storage canary alert: %s', '%s: storage canary failed: '),
     'boot': ('.cytech_boot_result', 'Cytech repeated restarts alert: %s',
              '%s: Repeated restarts detected: '),
     'test': (None, 'Cytech test email: %s', ''),

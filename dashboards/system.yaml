@@ -184,11 +184,11 @@ views:
         ## System Health
 
         The system checks itself at every start and every few hours
-        while running, including its SD card, its configuration, its
+        while running, including its storage (SD card or eMMC), its configuration, its
         network port and its internet connection. Most problems also
         send an email and show a notification on this screen.
     - type: entities
-      title: SD Card
+      title: Storage
       entities:
       - entity: sensor.cytech_sd_card_status
         name: Card Errors

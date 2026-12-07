@@ -478,6 +478,9 @@ command_line:
       # the pre-ship harness can tell a fresh check from the master image's
       # cloned old "OK" and wait for the former -- the same staleness rule it
       # already uses for the HDMI/USB sensors.
+      # v64: the display name stays "Cytech SD Card Status" so the entity_id
+      # sensor.cytech_sd_card_status stays stable; the result message now
+      # names the actual boot storage (SD card or eMMC).
       name: "Cytech SD Card Status"
       unique_id: cytech_sdcard_result_sensor
       command: "cat /config/.cytech_sdcard_result 2>/dev/null || echo '{}'"
@@ -485,6 +488,8 @@ command_line:
       json_attributes:
         - message
         - ts
+        - storage
+        - device
       scan_interval: 60
   - sensor:
       name: "Cytech SD Canary"
@@ -837,7 +842,7 @@ automation:
   # The same sentence lives in cytech_alert_mail.py (BACKUP_ADVICE): popup
   # and email must never drift apart.
   - id: cytech_alert_sdcard_failed
-    alias: "Cytech: SD card alert"
+    alias: "Cytech: Storage alert"
     mode: single
     trigger:
       - platform: state
@@ -847,7 +852,7 @@ automation:
       - service: persistent_notification.create
         data:
           notification_id: cytech_sd_alert
-          title: "SD card problem detected"
+          title: "Storage problem detected"
           message: >-
             {{ state_attr('sensor.cytech_sd_card_status', 'message') | default('see sensor') }}
             Please make a backup of your system to your PC or Google Drive
@@ -858,7 +863,7 @@ automation:
       - service: shell_command.cytech_alert_mail_sdcard
 
   - id: cytech_alert_canary_failed
-    alias: "Cytech: SD canary alert"
+    alias: "Cytech: Storage canary alert"
     mode: single
     trigger:
       - platform: state
@@ -868,12 +873,12 @@ automation:
       - service: persistent_notification.create
         data:
           notification_id: cytech_canary_alert
-          title: "SD card write test failed"
+          title: "Storage write test failed"
           message: >-
             {{ state_attr('sensor.cytech_sd_canary', 'message') | default('see sensor') }}
             Please make a backup of your system to your PC or Google Drive
             while it is still working -- Settings > System > Backups.
-      # v48a: same one-call email step as the SD card alert above.
+      # v48a: same one-call email step as the storage alert above.
       - service: shell_command.cytech_alert_mail_canary
 
   - id: cytech_alert_boot_storm
@@ -892,7 +897,7 @@ automation:
             {{ state_attr('sensor.cytech_warning', 'message') | default('see sensor') }}
             Please make a backup of your system to your PC or Google Drive
             while it is still working -- Settings > System > Backups.
-      # v48a: same one-call email step as the SD card alert above.
+      # v48a: same one-call email step as the storage alert above.
       - service: shell_command.cytech_alert_mail_boot
 
   # v52a: hourly rerun of the kernel-log SD/IO scan. Until v52a it ran only
@@ -900,7 +905,7 @@ automation:
   # next restart. Read-only (journalctl); an hour boundary is plenty for a
   # wear-out signal.
   - id: cytech_periodic_sd_check
-    alias: "Cytech: Hourly SD card check"
+    alias: "Cytech: Hourly storage check"
     mode: single
     trigger:
       # minutes: "23" -- deliberately off the hour, keeping clear of the
@@ -915,7 +920,7 @@ automation:
   # writes fine but reads back wrong). One run a day keeps the extra wear at
   # canary scale (see cytech_canary.sh).
   - id: cytech_periodic_canary
-    alias: "Cytech: Daily SD write test"
+    alias: "Cytech: Daily storage write test"
     mode: single
     trigger:
       - platform: time_pattern
@@ -933,7 +938,7 @@ automation:
   # exist on a unit simply read false; the `os` variants are belt-and-braces
   # (no vintage is known to use them).
   - id: cytech_update_hold_on_offer
-    alias: "Cytech: Warn about offered updates when the SD card has problems"
+    alias: "Cytech: Warn about offered updates when storage has problems"
     mode: single
     trigger:
       - platform: template
@@ -965,7 +970,7 @@ automation:
   # already sitting un-pressed (offers can sit for weeks). No fresh-check
   # preamble here: a check just produced this trouble.
   - id: cytech_update_hold_on_trouble
-    alias: "Cytech: Warn about offered updates when SD trouble appears"
+    alias: "Cytech: Warn about offered updates when storage trouble appears"
     mode: single
     trigger:
       - platform: state

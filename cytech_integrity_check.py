@@ -210,7 +210,7 @@ def main():
         with open(SNAP, 'r', encoding='utf-8') as src, open(CONFIG, 'w', encoding='utf-8') as dst:
             dst.write(src.read())
         write_alert(
-            "Data integrity issue detected on this device's SD card: configuration.yaml "
+            "Data integrity issue detected on this device's storage: configuration.yaml "
             "was found corrupted while the system was running. It WAS restored from the "
             "last known-good snapshot (the broken copy is saved as "
             "configuration.yaml.corrupt.<timestamp>) and HA is restarting to load the "
@@ -220,7 +220,7 @@ def main():
         restart_core()
         sys.exit(2)
     write_alert(
-        "Data integrity issue detected on this device's SD card: configuration.yaml "
+        "Data integrity issue detected on this device's storage: configuration.yaml "
         "was found corrupted while the system was running. The system could not "
         "self-repair: no usable snapshot of configuration.yaml exists on this device.")
     write_status('error')
