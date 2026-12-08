@@ -293,13 +293,21 @@ template:
   # shell-injection boundary, not just validation: only characters valid in
   # an address may reach the templated shell_command line. An empty or
   # invalid entry gets a popup instead of being passed through.
+  # v65: owners who registered an alert address before the AI Assistant
+  # existed often have an empty field while /config/.cytech_registered
+  # already holds a valid address (sensor.cytech_owner_email). Fall back to
+  # it so the press works instead of appearing to do nothing.
   - button:
       name: "Cytech AI Assistant Enable"
       unique_id: cytech_ai_assistant_enable_button
       icon: mdi:robot-happy-outline
       press:
         - variables:
-            email: "{{ states('input_text.cytech_alert_recipient') | trim }}"
+            typed: "{{ states('input_text.cytech_alert_recipient') | trim }}"
+            registered: "{{ states('sensor.cytech_owner_email') | trim }}"
+            email: >-
+              {{ typed if typed not in ['', 'unknown', 'unavailable']
+                 else (registered if registered not in ['', 'unknown', 'unavailable'] else '') }}
         - if:
             - condition: template
               value_template: >-
@@ -822,6 +830,34 @@ automation:
       - service: timer.cancel
         target:
           entity_id: timer.remote_support_access
+
+  # v65: prefill the visible address field from the registration on file when
+  # it is empty. Owners who registered before the AI Assistant existed see
+  # their address and can press Enable with one action; an empty field made
+  # the press look broken.
+  - id: cytech_owner_email_prefill
+    alias: "Cytech: Prefill My Email for Alerts from registration"
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+      - platform: state
+        entity_id: sensor.cytech_owner_email
+      - platform: time_pattern
+        minutes: "/30"
+    condition:
+      - condition: template
+        value_template: >-
+          {% set typed = states('input_text.cytech_alert_recipient') | trim %}
+          {% set registered = states('sensor.cytech_owner_email') | trim %}
+          {{ typed in ['', 'unknown', 'unavailable'] and
+             registered is match('^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}$') }}
+    action:
+      - service: input_text.set_value
+        target:
+          entity_id: input_text.cytech_alert_recipient
+        data:
+          value: "{{ states('sensor.cytech_owner_email') | trim }}"
 
   - id: cytech_remote_support_timer_expired
     alias: "Cytech: Remote support access timer expired"
