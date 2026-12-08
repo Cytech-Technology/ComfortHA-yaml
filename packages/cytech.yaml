@@ -597,6 +597,24 @@ command_line:
         - ts
         - message
       scan_interval: 10
+  # v65: the real Remote Support window, read from the timestamp file that
+  # enable/disable_remote_support.sh and first_boot.sh's
+  # ensure_ssh_admin_access() already treat as the single source of truth.
+  # The input_boolean alone can be restored "on" after a Core restart -- or
+  # left on when the enable script failed -- while the operator key has
+  # already been removed, which is exactly how the toggle and reality drift
+  # apart. The dashboard's status line reads this sensor.
+  - sensor:
+      name: "Cytech Remote Support Window"
+      unique_id: cytech_remote_support_window
+      command: >-
+        exp=$(cat /config/.remote_support_expires_at 2>/dev/null); now=$(date +%s);
+        if [ -n "$exp" ] && [ "$exp" -gt "$now" ]; then
+        printf '{"active": true, "expires_at": %s}\n' "$exp"; else echo '{"active": false}'; fi
+      value_template: "{{ 'on' if value_json.active else 'off' }}"
+      json_attributes:
+        - expires_at
+      scan_interval: 30
   # v62: consent marker and one-time offer marker. File-backed rather than an
   # input_boolean so the truth survives updates, restarts and cloning, and
   # reset.sh can ship every clone unenrolled by deleting the files.
@@ -814,6 +832,37 @@ automation:
         event_data:
           entity_id: timer.remote_support_access
     action:
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.remote_support_access
+
+  # v65: the toggle must not keep showing "on" when the real window is gone.
+  # The timestamp (sensor.cytech_remote_support_window) is authoritative; the
+  # input_boolean is only the owner's request. If the boolean is on but no
+  # window has existed for a minute, turn it back off -- which also runs the
+  # disable script and clears any stale key material. Covers the case where
+  # the 10-hour timer expired while Core was down, the enable script failed,
+  # or the expiry automation did not run.
+  - id: cytech_remote_support_reconcile
+    alias: "Cytech: Remote support state reconcile"
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+      - platform: state
+        entity_id: sensor.cytech_remote_support_window
+        to: "off"
+        for: "00:01:00"
+      - platform: time_pattern
+        minutes: "/5"
+    action:
+      - condition: state
+        entity_id: input_boolean.remote_support_access
+        state: "on"
+      - condition: state
+        entity_id: sensor.cytech_remote_support_window
+        state: "off"
+        for: "00:01:00"
       - service: input_boolean.turn_off
         target:
           entity_id: input_boolean.remote_support_access

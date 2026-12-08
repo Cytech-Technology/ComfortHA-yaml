@@ -171,9 +171,9 @@ views:
         name: Remote Support Access
     - type: markdown
       content: >-
-        {% if is_state('input_boolean.remote_support_access', 'on') %}
-        Active until
-        {{ as_timestamp(state_attr('timer.remote_support_access', 'finishes_at')) | timestamp_custom('%H:%M') }}.
+        {% set exp = state_attr('sensor.cytech_remote_support_window', 'expires_at') %}
+        {% if is_state('sensor.cytech_remote_support_window', 'on') and exp %}
+        Active until {{ exp | int | timestamp_custom('%H:%M') }}.
         {% else %}
         Currently off.
         {% endif %}
