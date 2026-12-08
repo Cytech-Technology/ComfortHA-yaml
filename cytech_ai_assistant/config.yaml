@@ -1,6 +1,6 @@
 name: "Cytech AI Assistant"
 description: "AI assistant for Comfort questions, with optional owner-approved dashboard changes"
-version: "0.1.8"
+version: "0.1.9"
 slug: "cytech_ai_assistant"
 init: false
 startup: application

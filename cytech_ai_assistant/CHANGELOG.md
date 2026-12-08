@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.9
+
+- Questions outside Comfort, Home Assistant and home automation — such as
+  general knowledge, news, geography, history, maths or coding — are now
+  refused with a short scope message. Home Assistant and home-automation
+  questions are still answered.
+
 ## 0.1.8
 
 - The dashboard list now marks built-in Home Assistant panels (for example

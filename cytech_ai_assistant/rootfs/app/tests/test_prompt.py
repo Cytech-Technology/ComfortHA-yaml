@@ -56,6 +56,12 @@ def test_prompt_mentions_doc_tool():
     assert "read_cytech_docs" in prompt.IDENTITY
 
 
+def test_prompt_limits_scope_to_comfort_and_home_automation():
+    text = " ".join(prompt.IDENTITY.split())
+    assert "do not answer it, even briefly" in text
+    assert "I can only answer Comfort and home-automation questions." in text
+
+
 # ---- dashboard authoring policy --------------------------------------
 
 
