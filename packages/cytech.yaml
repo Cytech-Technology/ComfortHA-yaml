@@ -204,6 +204,12 @@ shell_command:
   # the marker, stops the App and forgets the cached token.
   cytech_ai_enable: "nohup bash /config/cytech_ai_enable.sh </dev/null >> /config/cytech_ai.log 2>&1 &"
   cytech_ai_disable: "nohup bash /config/cytech_ai_enable.sh --disable </dev/null >> /config/cytech_ai.log 2>&1 &"
+  # v65: a press with a missing/invalid email must show on the Config Files
+  # card, not only in a notification that is easy to miss. Writes the same
+  # result file cytech_ai_enable.sh maintains; the AI status card renders it
+  # within one 10 s sensor poll.
+  cytech_ai_result_email_error: >-
+    printf '{"ts": %s, "status": "error", "message": "Enter your email address in My Email for Alerts, then press Enable AI Assistant again."}' "$(date +%s)" > /config/.cytech_ai_result
   # v62: drops the one-time offer marker after the notification below is shown.
   cytech_ai_offer_shown: "touch /config/.cytech_ai_offer_shown"
   # v48a: alert mail is sent by the fleet's own sender instead of HA's smtp
@@ -306,6 +312,10 @@ template:
                 email: "{{ email }}"
             - service: shell_command.cytech_ai_enable
           else:
+            # v65: surface the refusal on the card as well as in the
+            # notification -- otherwise a press with an empty address looks
+            # like nothing happened.
+            - service: shell_command.cytech_ai_result_email_error
             - service: persistent_notification.create
               data:
                 title: "Cytech AI Assistant"
