@@ -1,7 +1,9 @@
 #!/bin/bash
-# Dev-cycle reset � re-arms first_boot.sh WITHOUT wiping Tailscale state.
+# Dev-cycle reset � re-arms first_boot.sh WITHOUT wiping remote-access identity state.
 # Use this for repeated dev/test cycles instead of reset.sh.
-# Preserves tailscaled.state so the cached TLS cert is reused (no Let's Encrypt rate limit hit).
+# Preserves tailscaled.state so the cached TLS cert is reused (no Let's Encrypt rate limit hit),
+# and on Cloudflare units keeps the installed cloudflared add-on, tunnel token and
+# .cytech_cf_instance/.cytech_cf_hostname so the same tunnel is reused.
 trap '' HUP
 
 # Refuse to run if a previous reset cycle is still active. Uses a dedicated
@@ -9,12 +11,12 @@ trap '' HUP
 # first_boot.sh's dev-reset-mode branch within ~15-30s of HA restarting (to
 # stop first_boot.sh re-provisioning on the *next* boot), long before the
 # full cycle actually finishes: finish_firstboot.sh restarts HA a *second*
-# time ~3-4 min later to write the Tailscale URL and set up dashboards.
+# time ~3-4 min later to write the remote-access URL and set up dashboards.
 # A guard keyed on .zero_touch_completed never fires because it's already
 # back before a second click even lands. This flag is set here and only
 # cleared at the tail of finish_firstboot.sh (see first_boot.sh), i.e. once
 # the whole two-restart cycle is genuinely done. Treated as stale after
-# 10 minutes so a crashed cycle (e.g. Tailscale never reconnects) can't
+# 10 minutes so a crashed cycle (e.g. remote access never reconnects) can't
 # permanently brick the button.
 if [ -n "$(find /config/.reset_cycle_active -mmin -10 2>/dev/null)" ]; then
   echo "Reset already in progress -- ignoring duplicate trigger."
@@ -77,7 +79,8 @@ rm -f www/remote_access_qr_v2.png
 # Clear per-user sidebar preferences
 rm -f .storage/frontend.user_data_*
 
-# Signal first_boot.sh to skip Tailscale state wipe � preserves node identity and TLS cert
+# Signal first_boot.sh to skip remote-access identity wipe: Tailscale state/TLS
+# cert and Cloudflare add-on/tunnel token/instance files all stay in place.
 touch /config/.dev_reset_mode
 
 echo "Starting HA � first_boot.sh will run automatically..."

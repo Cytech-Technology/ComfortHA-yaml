@@ -17,6 +17,7 @@
     "cytech_canary.sh",
     "cytech_register_email.sh",
     "cytech_integrity_check.py",
+    "cytech_cloudflare.py",
     "cytech_ai_enroll.py",
     "cytech_ai_enable.sh",
     "cytech_owner_email_save.sh",

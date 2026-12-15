@@ -34,6 +34,19 @@ sup_curl() {
   fi
 }
 
+# Remote-access provider selection. Tailscale remains the default for every
+# existing unit; a unit opts into Cloudflare Tunnel with
+# CYTECH_REMOTE_PROVIDER=cloudflare in /config/.cytech_secrets (sourced above
+# before set -x). Read at call time so tests/sourcing see the same value.
+remote_provider() {
+  local P="${CYTECH_REMOTE_PROVIDER:-tailscale}"
+  P=$(printf '%s' "$P" | tr 'A-Z' 'a-z' | tr -d '[:space:]')
+  case "$P" in
+    cloudflare) echo cloudflare ;;
+    *) echo tailscale ;;
+  esac
+}
+
 # Self-heal the update source. A unit whose CYTECH_MANIFEST_URL is not the
 # canonical `main` one cannot update at all: the retired `test` branch would
 # leave it on its old version reporting "up to date" (truthfully, relative to
@@ -400,27 +413,135 @@ get_auth_key() {
   echo "$AUTH_KEY"
 }
 
+# Canonical provider-independent remote access URL file. Every provisioning /
+# maintenance path writes https://<fqdn> here (mode 600); the HA sensor and
+# welcome dashboard read it, so neither has to know Tailscale or Cloudflare.
+# Rewriting a changed URL removes the QR image so ensure_remote_qr rebuilds it.
+set_remote_access_url() {
+  local URL="$1" OLD=""
+  [ -n "$URL" ] || return 0
+  OLD=$(tr -d '\r\n' < /config/.remote_access_url 2>/dev/null)
+  if [ "$OLD" != "$URL" ]; then
+    printf '%s\n' "$URL" > /config/.remote_access_url.tmp && \
+      chmod 600 /config/.remote_access_url.tmp && \
+      mv /config/.remote_access_url.tmp /config/.remote_access_url || return 1
+    rm -f /config/www/remote_access_qr.png
+  fi
+  return 0
+}
+
+# Best known remote access URL for this unit. Order: canonical file, then a
+# provider-specific fallback for units that predate the file (Cloudflare
+# hostname file; Tailscale external_url from core.config, then legacy
+# <device_id>.tailad4a00.ts.net).
+remote_access_url() {
+  local URL="" DEV_ID=""
+  URL=$(tr -d '\r\n' < /config/.remote_access_url 2>/dev/null)
+  case "$URL" in
+    https://*) printf '%s\n' "$URL"; return 0 ;;
+  esac
+  if [ "$(remote_provider)" = "cloudflare" ]; then
+    URL=$(tr -d '\r\n' < /config/.cytech_cf_hostname 2>/dev/null)
+    if [ -n "$URL" ]; then
+      printf 'https://%s\n' "$URL"
+      return 0
+    fi
+  else
+    URL=$(python3 -c "import json; d=json.load(open('/config/.storage/core.config')); print(d.get('data',{}).get('external_url',''))" 2>/dev/null | tr -d '\r\n')
+    case "$URL" in
+      https://*) printf '%s\n' "$URL"; return 0 ;;
+    esac
+    DEV_ID=$(cat /config/device_id.txt 2>/dev/null)
+    if [ -n "$DEV_ID" ] && [ "$DEV_ID" != "Initializing Secure Link..." ]; then
+      printf 'https://%s.tailad4a00.ts.net\n' "$DEV_ID"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# Generates the remote-access QR image from a full https URL. Writes via a
+# temp file so a failed/short download never leaves a 0-byte QR behind.
+generate_remote_qr() {
+  local URL="$1" TMP="/config/www/remote_access_qr.png.tmp"
+  [ -n "$URL" ] || return 1
+  mkdir -p /config/www
+  rm -f "$TMP"
+  if curl -sfG "https://api.qrserver.com/v1/create-qr-code/" \
+       --data-urlencode "size=250x250" \
+       --data-urlencode "data=${URL}" \
+       --data-urlencode "margin=10" \
+       -o "$TMP" && [ -s "$TMP" ]; then
+    mv "$TMP" /config/www/remote_access_qr.png
+    return 0
+  fi
+  rm -f "$TMP"
+  return 1
+}
+
+# Idempotently adds the Cloudflared add-on subnet to HA's http trusted proxy
+# config (configuration.yaml and/or .storage/http). Prints the helper's final
+# CHANGED/OK line. Return codes: 0 OK, 1 CHANGED (caller restarts HA), 2 error.
+ensure_cloudflare_proxy() {
+  local OUT RC
+  if [ ! -f /config/cytech_cloudflare.py ]; then
+    echo "Cloudflare helper /config/cytech_cloudflare.py is missing -- trusted proxy not checked."
+    return 2
+  fi
+  OUT=$(python3 /config/cytech_cloudflare.py ensure-proxy 2>&1)
+  RC=$?
+  echo "$OUT"
+  [ "$RC" -eq 0 ] || { echo "Cloudflare trusted-proxy check failed (rc=$RC)."; return 2; }
+  if printf '%s\n' "$OUT" | grep -qx 'CHANGED'; then
+    return 1
+  fi
+  return 0
+}
+
+# Clears a false completion flag plus local Cloudflare identity/state so an
+# unprovisioned or raw-captured clone falls through to fresh provisioning in
+# the same pass. The instance UUID is deliberately kept so the fresh path can
+# tell a known baked capture from a fresh install; no Cloudflare tunnel is
+# deleted from here (an orphan may still be the master's live tunnel).
+fake_repair_cf_identity() {
+  echo "Clearing the false completion flag and the baked Cloudflare identity, then re-provisioning in this pass."
+  rm -f /config/.zero_touch_completed /config/.dev_reset_mode
+  rm -f /config/.ssh/id_rsa /config/.ssh/id_rsa.pub
+  rm -f /config/www/remote_access_qr.png
+  rm -f /config/.cytech_cf_hostname /config/.cytech_cf_token_hash /config/.remote_access_url
+  echo "Initializing Secure Link..." > /config/device_id.txt
+  touch /config/.force_fresh_identity
+  REPROVISIONING=1
+}
+
 # Writes and launches maintenance_repair.sh in the SSH addon.
-# $1 = full Tailscale DNSName (e.g. office.tailad4a00.ts.net or office.tail123456.ts.net)
-# Extracts hostname from it for device_id.txt and mDNS; uses full domain for external_url.
+# $1 = full remote-access hostname (Tailscale DNSName or Cloudflare FQDN)
+# Extracts hostname from it for device_id.txt; uses the full domain for the
+# remote URL file and external_url.
 launch_maintenance_repair() {
   local NEW_FULL_DNS="$1"
-  local NEW_ID
+  local NEW_ID NEW_URL
   NEW_ID=$(echo "$NEW_FULL_DNS" | cut -d. -f1)
+  NEW_URL="https://${NEW_FULL_DNS}"
   echo -n "$NEW_ID" > /config/device_id.txt
-  # Regenerate QR using full Funnel URL
-  mkdir -p /config/www
-  curl -s "https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=https://${NEW_FULL_DNS}&margin=10" \
-       -o /config/www/remote_access_qr.png
+  set_remote_access_url "$NEW_URL"
+  generate_remote_qr "$NEW_URL" || true
   cat > /config/maintenance_repair.sh << 'REPAIR_EOF'
 #!/bin/bash
 exec >> /config/maintenance_repair.log 2>&1
 echo "=== maintenance_repair $(date) ==="
 set -x
 DEVICE_ID=$(cat /config/device_id.txt)
-# Read full Tailscale DNSName live — works regardless of which tailnet is in use
-FULL_DNS=$(docker exec app_a0d7b954_tailscale /opt/tailscale status --json 2>/dev/null \
-  | jq -r '.Self.DNSName // empty' | sed 's/\.$//')
+# Canonical URL file first (written by provisioning/repair for both
+# providers); older Tailscale units fall back to live status as before.
+FULL_DNS=$(tr -d '\r\n' < /config/.remote_access_url 2>/dev/null | sed 's#^https://##; s#/$##')
+if [ -z "$FULL_DNS" ]; then
+  FULL_DNS=$(tr -d '\r\n' < /config/.cytech_cf_hostname 2>/dev/null)
+fi
+if [ -z "$FULL_DNS" ]; then
+  FULL_DNS=$(docker exec app_a0d7b954_tailscale /opt/tailscale status --json 2>/dev/null \
+    | jq -r '.Self.DNSName // empty' | sed 's/\.$//')
+fi
 [ -z "$FULL_DNS" ] && FULL_DNS="${DEVICE_ID}.tailad4a00.ts.net"
 ha core stop
 sleep 20
@@ -441,6 +562,131 @@ REPAIR_EOF
   ssh -i /config/.ssh/id_rsa -o StrictHostKeyChecking=no root@a0d7b954-ssh \
     "nohup bash /config/maintenance_repair.sh </dev/null &"
   echo "Repair script launched in SSH addon."
+}
+
+# Writes and launches finish_firstboot.sh in the SSH addon (after provisioning
+# obtained a remote hostname for either provider). It reads the canonical URL
+# file first and falls back to the old live Tailscale lookup, writes
+# external_url/internal_url while Core is stopped, ensures the packages
+# include, and starts Core again.
+launch_finish_firstboot() {
+  cat > /config/finish_firstboot.sh << 'FINISH_EOF'
+#!/bin/bash
+exec >> /config/finish_debug.log 2>&1
+echo "=== finish_firstboot starting $(date) ==="
+set -x
+# Clear the reset-cycle flag even if killed mid-run (addon crash, SIGTERM on
+# container stop). Without this, .reset_cycle_active stays set and the
+# maintenance branch defers forever, disabling self-heal. Normal completion
+# also clears it at the end -- idempotent no-op here.
+trap 'rm -f /config/.reset_cycle_active' EXIT
+sleep 5
+DEVICE_ID=$(cat /config/device_id.txt)
+# Canonical remote URL file first; fallback to Cloudflare hostname, then the
+# live Tailscale DNSName for units/old paths that never wrote the file.
+REMOTE_URL=$(tr -d '\r\n' < /config/.remote_access_url 2>/dev/null)
+if [ -z "$REMOTE_URL" ]; then
+  CF_HOST=$(tr -d '\r\n' < /config/.cytech_cf_hostname 2>/dev/null)
+  if [ -n "$CF_HOST" ]; then
+    REMOTE_URL="https://${CF_HOST}"
+  fi
+fi
+if [ -z "$REMOTE_URL" ]; then
+  FULL_DNS=$(docker exec app_a0d7b954_tailscale /opt/tailscale status --json 2>/dev/null \
+    | jq -r '.Self.DNSName // empty' | sed 's/\.$//')
+  [ -z "$FULL_DNS" ] && FULL_DNS="${DEVICE_ID}.tailad4a00.ts.net"
+  REMOTE_URL="https://${FULL_DNS}"
+fi
+FULL_DNS=$(printf '%s' "$REMOTE_URL" | sed 's#^https://##; s#/$##')
+# Stop HA so its shutdown-save can't overwrite the URL edits below
+ha core stop
+sleep 20
+# Write external + internal URLs while HA is stopped
+if [ -f /config/.storage/core.config ]; then
+  jq --arg ext "$REMOTE_URL" \
+    '.data.external_url = $ext | .data.internal_url = "http://cytech.local:8123"' \
+    /config/.storage/core.config > /config/.storage/core.config.tmp \
+    && mv /config/.storage/core.config.tmp /config/.storage/core.config \
+    && echo "URLs written OK: ext=${REMOTE_URL} int=http://cytech.local:8123"
+fi
+# Add Cytech packages include to configuration.yaml (idempotent)
+if ! grep -q "^homeassistant:" /config/configuration.yaml 2>/dev/null; then
+  printf '\nhomeassistant:\n  packages: !include_dir_named packages\n' >> /config/configuration.yaml
+  echo "Packages line added to configuration.yaml"
+fi
+mkdir -p /config/packages
+
+# Create System dashboard -- SKIPPED: system (Config Files) is now YAML-mode
+# (dashboards/system.yaml + registered in configuration.yaml). The heredoc
+# below is consumed by ':' so it does nothing; kept for reference.
+: << 'PYEOF'
+import json, os
+
+# 1. Add System dashboard to the dashboards list
+lf = '/config/.storage/lovelace_dashboards'
+if os.path.exists(lf):
+    ld = json.load(open(lf))
+    items = ld['data']['items']
+    if not any(i['id'] == 'system' for i in items):
+        items.append({
+            "id": "system", "show_in_sidebar": True,
+            "icon": "mdi:cog", "title": "Config Files",
+            "require_admin": False, "mode": "storage", "url_path": "system"
+        })
+        json.dump(ld, open(lf, 'w'))
+        print("System dashboard added to sidebar")
+
+# 2. Create the System dashboard config
+sf = '/config/.storage/lovelace.system'
+if not os.path.exists(sf):
+    system_dash = {
+        "version": 1, "minor_version": 1, "key": "lovelace.system",
+        "data": {"config": {"views": [{"type": "sections", "title": "Config Files", "sections": [{
+            "type": "grid",
+            "cards": [
+                {"type": "sensor", "entity": "sensor.cytech_version", "name": "System Version", "graph": "none"},
+                {"type": "markdown", "content": "{# cytech_dashboard_v2 #}{% set pending = states('sensor.cytech_update_pending') %}{% if pending not in ['', 'unknown', 'unavailable'] %}{{ state_attr('sensor.cytech_pending_message', 'message') | default('') }}{% else %}{{ state_attr('sensor.cytech_last_result', 'message') | default('') }}{% endif %}"},
+                {"type": "grid", "columns": 3, "square": False, "cards": [
+                    {"type": "button", "name": "Check for Update", "icon": "mdi:cloud-search",
+                     "tap_action": {"action": "call-service", "service": "shell_command.cytech_check_only"}},
+                    {"type": "conditional",
+                     "conditions": [{"condition": "state", "entity": "sensor.cytech_update_pending", "state_not": ""}],
+                     "card": {"type": "button", "name": "Update Now", "icon": "mdi:update",
+                              "tap_action": {"action": "call-service", "service": "shell_command.cytech_check_update"}}},
+                    {"type": "conditional",
+                     "conditions": [{"condition": "state", "entity": "sensor.cytech_update_pending", "state_not": ""}],
+                     "card": {"type": "button", "name": "Skip this version", "icon": "mdi:update-lock",
+                              "tap_action": {"action": "call-service", "service": "shell_command.cytech_reject_update"}}},
+                ]},
+            ]
+        }]}]}}
+    }
+    json.dump(system_dash, open(sf, 'w'))
+    print("System dashboard created")
+PYEOF
+
+# Start HA — reads the updated core.config
+ha core start
+sleep 30
+# The SSH addon stays up permanently now (boot: auto, see
+# ensure_ssh_admin_access in first_boot.sh) -- no more clearing the
+# provisioning key or stopping the addon here. The persistent per-device
+# password and this same key remain valid across every future reset cycle.
+# The whole two-restart reset cycle is genuinely done now -- safe for
+# dev_reset.sh's debounce guard to allow another run. No-op if unset
+# (e.g. production reset.sh path, which never sets this flag).
+rm -f /config/.reset_cycle_active
+echo "=== finish_firstboot complete $(date) ==="
+FINISH_EOF
+  chmod +x /config/finish_firstboot.sh
+
+  # Launch finish script from WITHIN the SSH addon (separate container — not
+  # killed when HA core stops) and return immediately.
+  ssh -i /config/.ssh/id_rsa -o StrictHostKeyChecking=no root@a0d7b954-ssh \
+    "nohup bash /config/finish_firstboot.sh </dev/null >> /config/finish_debug.log 2>&1 &"
+
+  echo "Finish script launched in SSH addon. Deployment complete."
+  remove_scratch_images
 }
 
 # Checks for available updates and notifies HA — does NOT auto-apply.
@@ -920,13 +1166,10 @@ PYEOF
 # as "already there."
 ensure_remote_qr() {
   if [ ! -s /config/www/remote_access_qr.png ]; then
-    local DEV_ID
-    DEV_ID=$(cat /config/device_id.txt 2>/dev/null)
-    if [ -n "$DEV_ID" ] && [ "$DEV_ID" != "Initializing Secure Link..." ]; then
-      mkdir -p /config/www
-      curl -s "https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=https://${DEV_ID}.tailad4a00.ts.net&margin=10" \
-        -o /config/www/remote_access_qr.png
-      echo "Remote access QR code was missing -- regenerated for ${DEV_ID}."
+    local URL
+    URL=$(remote_access_url)
+    if [ -n "$URL" ] && generate_remote_qr "$URL"; then
+      echo "Remote access QR code was missing -- regenerated for ${URL}."
     fi
   fi
 }
@@ -2074,6 +2317,25 @@ ensure_ai_assistant() {
      ! grep -Eq '^CYTECH_AI_(PROVISION_KEY|TOKEN)=.' /config/.cytech_secrets 2>/dev/null; then
     return 0
   fi
+  # The AI enrollment relay currently authorises a unit by its Tailscale
+  # identity (tag:customer, hostname = device_id). A Cloudflare-only unit has
+  # no Tailscale identity yet, so do not attempt the relay (and report a clear
+  # status rather than looping). This is a prototype follow-up.
+  if [ "$(remote_provider)" = "cloudflare" ]; then
+    echo "AI Assistant: skipped on Cloudflare provider -- relay enrollment still needs a Tailscale identity."
+    python3 - << 'PYEOF_AI_CF'
+import json, os, time
+path = os.environ.get("CYTECH_AI_RESULT_FILE", "/config/.cytech_ai_result")
+try:
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({"ts": int(time.time()), "status": "error",
+                   "message": "The AI Assistant is not available on this remote-access type yet. Setup will retry automatically after an update."}, handle)
+    os.chmod(path, 0o600)
+except OSError:
+    pass
+PYEOF_AI_CF
+    return 0
+  fi
   python3 - << 'PYEOF_AI'
 import http.client
 import json
@@ -2933,6 +3195,11 @@ start_tailscale_addon() {
 # space-separated (checked one ID per line with grep -Fqx).
 KNOWN_BAKED_TAILSCALE_IDS="ncW1AjYbye11CNTRL"
 
+# Cloudflare counterpart: install UUIDs baked into raw-capture SD images.
+# Empty until a Cloudflare-provisioned capture exists; add its
+# /config/.cytech_cf_instance value here (space-separated, same conventions).
+KNOWN_BAKED_CF_INSTANCE_IDS=""
+
 # 0. AI-only pass — the dashboard's Enable AI Assistant button runs first_boot
 # with this argument through cytech_ai_enable.sh. A full maintenance pass
 # would also check for fleet updates, and an update landing mid-enable would
@@ -2984,6 +3251,15 @@ if [ -f /config/.zero_touch_completed ]; then
   # http/deprecated_yaml repair is a plain file edit that must not depend on
   # the Advanced SSH addon being reachable.
   ensure_http_yaml_migrated
+  if [ "$(remote_provider)" = "cloudflare" ]; then
+    ensure_cloudflare_proxy
+    CF_PROXY_RC=$?
+    if [ "$CF_PROXY_RC" = "1" ]; then
+      echo "Cloudflare trusted-proxy config changed — restarting HA to load it."
+      restart_core_planned
+      exit 0
+    fi
+  fi
   if [ -f /config/.ssh/id_rsa ]; then
     ensure_ssh_admin_access
     # Normally already up well before this point (boot: auto), so this returns
@@ -3008,6 +3284,41 @@ if [ -f /config/.zero_touch_completed ]; then
     ensure_email_secrets
     retry_pending_registration
 
+    if [ "$(remote_provider)" = "cloudflare" ]; then
+      CF_INSTANCE=$(tr -d '\r\n' < /config/.cytech_cf_instance 2>/dev/null)
+      CF_HOSTNAME=$(tr -d '\r\n' < /config/.cytech_cf_hostname 2>/dev/null)
+      if [ -n "$CF_INSTANCE" ] && \
+         printf '%s\n' $KNOWN_BAKED_CF_INSTANCE_IDS | grep -Fqx "$CF_INSTANCE"; then
+        echo "FAKE-PROVISIONED (baked Cloudflare identity): instance ${CF_INSTANCE} is the captured image's identity, not this unit's own."
+        fake_repair_cf_identity
+      else
+        python3 /config/cytech_cloudflare.py ensure --maintenance
+        CF_RC=$?
+        CF_HOSTNAME=$(tr -d '\r\n' < /config/.cytech_cf_hostname 2>/dev/null)
+        if [ "$CF_RC" = "0" ] && [ -n "$CF_HOSTNAME" ]; then
+          set_remote_access_url "https://${CF_HOSTNAME}"
+          ensure_remote_qr
+          STORED_EXTERNAL=$(python3 -c \
+            "import json; d=json.load(open('/config/.storage/core.config')); \
+             print(d.get('data',{}).get('external_url','').replace('https://','').rstrip('/'))" 2>/dev/null)
+          echo "Cloudflare hostname: ${CF_HOSTNAME}, stored external_url: ${STORED_EXTERNAL}"
+          if [ "$CF_HOSTNAME" != "$STORED_EXTERNAL" ]; then
+            echo "URL mismatch: stored=${STORED_EXTERNAL} actual=${CF_HOSTNAME}. Accepting and repairing..."
+            launch_maintenance_repair "$CF_HOSTNAME"
+            exit 0
+          else
+            echo "URL OK: ${CF_HOSTNAME}"
+          fi
+        elif [ "$CF_RC" = "3" ]; then
+          echo "FAKE-PROVISIONED: .zero_touch_completed is present but this unit has no Cloudflare identity."
+          fake_repair_cf_identity
+        elif [ "$CF_RC" = "4" ]; then
+          echo "Cloudflare enrollment URL/key missing from .cytech_secrets -- skipping remote-access check this pass."
+        else
+          echo "Cloudflare provisioning not ready yet (rc=${CF_RC}) -- will retry next pass."
+        fi
+      fi
+    else
     TS_STATE=$(tailscale_backend_state)
 
     # v54: fake-provisioned raw-capture repair. An SD image captured from a
@@ -3084,6 +3395,10 @@ if [ -f /config/.zero_touch_completed ]; then
           exit 0
         else
           echo "URL OK: ${CURRENT_FULL_DNS}"
+          if [ -n "$CURRENT_FULL_DNS" ]; then
+            set_remote_access_url "https://${CURRENT_FULL_DNS}"
+            ensure_remote_qr
+          fi
         fi
       fi
 
@@ -3096,6 +3411,7 @@ if [ -f /config/.zero_touch_completed ]; then
       echo "Initializing Secure Link..." > /config/device_id.txt
       touch /config/.force_fresh_identity
       REPROVISIONING=1
+    fi
     fi
   fi
   if [ "${REPROVISIONING:-0}" = "1" ]; then
@@ -3177,9 +3493,37 @@ apply_eth_100m_fix
 FORCE_FRESH_IDENTITY=0
 if [ -f /config/.force_fresh_identity ]; then
   FORCE_FRESH_IDENTITY=1
-  echo "Forcing a fresh Tailscale identity (fake-provisioned repair flag present)."
+  echo "Forcing a fresh remote-access identity (fake-provisioned repair flag present)."
 fi
 
+if [ "$(remote_provider)" = "cloudflare" ]; then
+  if [ -f /config/.dev_reset_mode ]; then
+    rm -f /config/.dev_reset_mode
+    echo "Dev reset mode: reusing existing Cloudflare Tunnel identity."
+  fi
+  CF_FORCE_NEW=0
+  CF_CURRENT_INSTANCE=$(tr -d '\r\n' < /config/.cytech_cf_instance 2>/dev/null)
+  if [ "$FORCE_FRESH_IDENTITY" = "1" ] && [ -n "$CF_CURRENT_INSTANCE" ] && \
+     printf '%s\n' $KNOWN_BAKED_CF_INSTANCE_IDS | grep -Fqx "$CF_CURRENT_INSTANCE"; then
+    CF_FORCE_NEW=1
+  fi
+  echo "Provisioning Cloudflare Tunnel identity..."
+  if [ "$CF_FORCE_NEW" = "1" ]; then
+    python3 /config/cytech_cloudflare.py ensure --allow-new --force-new-instance
+    CF_RC=$?
+  else
+    python3 /config/cytech_cloudflare.py ensure --allow-new
+    CF_RC=$?
+  fi
+  if [ "$CF_RC" = "0" ]; then
+    ACTUAL_FULL_DNS=$(tr -d '\r\n' < /config/.cytech_cf_hostname 2>/dev/null)
+    ACTUAL_HOSTNAME=$(printf '%s' "$ACTUAL_FULL_DNS" | cut -d. -f1)
+  else
+    echo "Cloudflare provisioning did not complete (rc=${CF_RC})."
+    ACTUAL_FULL_DNS=""
+    ACTUAL_HOSTNAME=""
+  fi
+else
 EXISTING_FULL_DNS=$(ssh -i /config/.ssh/id_rsa -o StrictHostKeyChecking=no root@a0d7b954-ssh \
   "docker exec app_a0d7b954_tailscale /opt/tailscale status --json 2>/dev/null" \
   | jq -r 'select(.BackendState=="Running") | .Self.DNSName // empty' | sed 's/\.$//')
@@ -3232,132 +3576,41 @@ else
   ACTUAL_HOSTNAME=$(echo "$ACTUAL_FULL_DNS" | cut -d. -f1)
 fi
 
-# 9. THE SAFETY CHECK: Did Tailscale connect and assign a hostname?
+fi
+
+# 9. THE SAFETY CHECK: Did the selected provider assign a hostname?
 if [ -n "$ACTUAL_HOSTNAME" ]; then
     rm -f /config/.force_fresh_identity
-    echo "SUCCESS: Tailscale connected as ${ACTUAL_FULL_DNS}."
+    echo "SUCCESS: Remote access connected as ${ACTUAL_FULL_DNS}."
     echo "$ACTUAL_HOSTNAME" > /config/device_id.txt
     DEVICE_ID="$ACTUAL_HOSTNAME"
+    set_remote_access_url "https://${ACTUAL_FULL_DNS}"
 
     # Mark complete NOW so the homeassistant_start automation doesn't re-trigger
     # this script when HA restarts in the finish step below.
     touch /config/.zero_touch_completed
 
-    # Generate QR code using full Funnel URL
+    # Cloudflare Tunnel connects from the add-on subnet, so HA must trust that
+    # proxy before finish_firstboot restarts Core. Tailscale Funnel connects
+    # over loopback and needs no change here.
+    if [ "$(remote_provider)" = "cloudflare" ]; then
+      ensure_cloudflare_proxy
+    fi
+
+    # Generate QR code from the full remote-access URL.
     mkdir -p /config/www
-    curl -s "https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=https://${ACTUAL_FULL_DNS}&margin=10" \
-         -o /config/www/remote_access_qr.png
+    generate_remote_qr "https://${ACTUAL_FULL_DNS}" || true
 
     # Zero-touch AI Assistant install/enrollment, before finish_firstboot
     # stops Core. No-op unless this unit opted in: the owner's Enable marker,
     # or a test-only key/token.
     ensure_ai_assistant
 
-    cat > /config/finish_firstboot.sh << 'FINISH_EOF'
-#!/bin/bash
-exec >> /config/finish_debug.log 2>&1
-echo "=== finish_firstboot starting $(date) ==="
-set -x
-# Clear the reset-cycle flag even if killed mid-run (addon crash, SIGTERM on
-# container stop). Without this, .reset_cycle_active stays set and the
-# maintenance branch defers forever, disabling self-heal. Normal completion
-# also clears it at the end -- idempotent no-op here.
-trap 'rm -f /config/.reset_cycle_active' EXIT
-sleep 5
-DEVICE_ID=$(cat /config/device_id.txt)
-# Read full Tailscale DNSName live — correct regardless of which tailnet is in use
-FULL_DNS=$(docker exec app_a0d7b954_tailscale /opt/tailscale status --json 2>/dev/null \
-  | jq -r '.Self.DNSName // empty' | sed 's/\.$//')
-[ -z "$FULL_DNS" ] && FULL_DNS="${DEVICE_ID}.tailad4a00.ts.net"
-# Stop HA so its shutdown-save can't overwrite the URL edits below
-ha core stop
-sleep 20
-# Write external + internal URLs while HA is stopped
-if [ -f /config/.storage/core.config ]; then
-  jq --arg ext "https://${FULL_DNS}" \
-    '.data.external_url = $ext | .data.internal_url = "http://cytech.local:8123"' \
-    /config/.storage/core.config > /config/.storage/core.config.tmp \
-    && mv /config/.storage/core.config.tmp /config/.storage/core.config \
-    && echo "URLs written OK: ext=https://${FULL_DNS} int=http://cytech.local:8123"
-fi
-# Add Cytech packages include to configuration.yaml (idempotent)
-if ! grep -q "^homeassistant:" /config/configuration.yaml 2>/dev/null; then
-  printf '\nhomeassistant:\n  packages: !include_dir_named packages\n' >> /config/configuration.yaml
-  echo "Packages line added to configuration.yaml"
-fi
-mkdir -p /config/packages
-
-# Create System dashboard -- SKIPPED: system (Config Files) is now YAML-mode
-# (dashboards/system.yaml + registered in configuration.yaml). The heredoc
-# below is consumed by ':' so it does nothing; kept for reference.
-: << 'PYEOF'
-import json, os
-
-# 1. Add System dashboard to the dashboards list
-lf = '/config/.storage/lovelace_dashboards'
-if os.path.exists(lf):
-    ld = json.load(open(lf))
-    items = ld['data']['items']
-    if not any(i['id'] == 'system' for i in items):
-        items.append({
-            "id": "system", "show_in_sidebar": True,
-            "icon": "mdi:cog", "title": "Config Files",
-            "require_admin": False, "mode": "storage", "url_path": "system"
-        })
-        json.dump(ld, open(lf, 'w'))
-        print("System dashboard added to sidebar")
-
-# 2. Create the System dashboard config
-sf = '/config/.storage/lovelace.system'
-if not os.path.exists(sf):
-    system_dash = {
-        "version": 1, "minor_version": 1, "key": "lovelace.system",
-        "data": {"config": {"views": [{"type": "sections", "title": "Config Files", "sections": [{
-            "type": "grid",
-            "cards": [
-                {"type": "sensor", "entity": "sensor.cytech_version", "name": "System Version", "graph": "none"},
-                {"type": "markdown", "content": "{# cytech_dashboard_v2 #}{% set pending = states('sensor.cytech_update_pending') %}{% if pending not in ['', 'unknown', 'unavailable'] %}{{ state_attr('sensor.cytech_pending_message', 'message') | default('') }}{% else %}{{ state_attr('sensor.cytech_last_result', 'message') | default('') }}{% endif %}"},
-                {"type": "grid", "columns": 3, "square": False, "cards": [
-                    {"type": "button", "name": "Check for Update", "icon": "mdi:cloud-search",
-                     "tap_action": {"action": "call-service", "service": "shell_command.cytech_check_only"}},
-                    {"type": "conditional",
-                     "conditions": [{"condition": "state", "entity": "sensor.cytech_update_pending", "state_not": ""}],
-                     "card": {"type": "button", "name": "Update Now", "icon": "mdi:update",
-                              "tap_action": {"action": "call-service", "service": "shell_command.cytech_check_update"}}},
-                    {"type": "conditional",
-                     "conditions": [{"condition": "state", "entity": "sensor.cytech_update_pending", "state_not": ""}],
-                     "card": {"type": "button", "name": "Skip this version", "icon": "mdi:update-lock",
-                              "tap_action": {"action": "call-service", "service": "shell_command.cytech_reject_update"}}},
-                ]},
-            ]
-        }]}]}}
-    }
-    json.dump(system_dash, open(sf, 'w'))
-    print("System dashboard created")
-PYEOF
-
-# Start HA — reads the updated core.config
-ha core start
-sleep 30
-# The SSH addon stays up permanently now (boot: auto, see
-# ensure_ssh_admin_access in first_boot.sh) -- no more clearing the
-# provisioning key or stopping the addon here. The persistent per-device
-# password and this same key remain valid across every future reset cycle.
-# The whole two-restart reset cycle is genuinely done now -- safe for
-# dev_reset.sh's debounce guard to allow another run. No-op if unset
-# (e.g. production reset.sh path, which never sets this flag).
-rm -f /config/.reset_cycle_active
-echo "=== finish_firstboot complete $(date) ==="
-FINISH_EOF
-    chmod +x /config/finish_firstboot.sh
-
-    # Launch finish script from WITHIN the SSH addon (separate container — not killed
-    # when HA core stops) and return immediately.
-    ssh -i /config/.ssh/id_rsa -o StrictHostKeyChecking=no root@a0d7b954-ssh \
-      "nohup bash /config/finish_firstboot.sh </dev/null >> /config/finish_debug.log 2>&1 &"
-
-    echo "Finish script launched in SSH addon. Deployment complete."
-    remove_scratch_images
+    launch_finish_firstboot
 else
-    echo "ERROR: Tailscale failed to connect! Leaving SSH open for debugging."
+    if [ "$(remote_provider)" = "cloudflare" ]; then
+      echo "ERROR: Cloudflare provisioning failed! Leaving SSH open for debugging."
+    else
+      echo "ERROR: Tailscale failed to connect! Leaving SSH open for debugging."
+    fi
 fi

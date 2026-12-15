@@ -57,6 +57,17 @@ if grep -q '^CYTECH_SECRETS_TOKEN=' /config/.cytech_secrets 2>/dev/null; then
 else
   echo "ERROR: CYTECH_SECRETS_TOKEN missing from /config/.cytech_secrets -- DO NOT capture this image: its clones could never set up owner alert email and nothing on a clone can fetch the token afterwards. Add the token line and re-run."
 fi
+# Optional Cloudflare provider: when selected, clones need the enrollment
+# endpoint and fleet enrollment secret in .cytech_secrets to provision their
+# own tunnel. The account Cloudflare API token never belongs on a unit.
+if grep -qE '^CYTECH_REMOTE_PROVIDER=.*cloudflare' /config/.cytech_secrets 2>/dev/null; then
+  if grep -q '^CYTECH_CF_ENROLL_URL=' /config/.cytech_secrets 2>/dev/null && \
+     grep -q '^CYTECH_CF_ENROLL_KEY=' /config/.cytech_secrets 2>/dev/null; then
+    echo "Cloudflare provider selected and enrollment URL/key present -- clones can enroll their own tunnels."
+  else
+    echo "ERROR: CYTECH_REMOTE_PROVIDER=cloudflare but CYTECH_CF_ENROLL_URL / CYTECH_CF_ENROLL_KEY missing from /config/.cytech_secrets -- DO NOT capture this image until both are added."
+  fi
+fi
 
 # 0c. (v5) Strip the master's own owner-specific data so no clone inherits it.
 # The alert-email login and recipient are per-unit values: USER/PASS are
@@ -70,12 +81,12 @@ fi
 # CYTECH_SECRETS_TOKEN) must stay; clones cannot provision without them.
 if [ -f /config/.cytech_secrets ]; then
   cp -p /config/.cytech_secrets /tmp/.cytech_secrets.strip
-  awk '!/^CY_SMTP_(USER|PASS|RECIPIENT)=/ && !/^CYTECH_AI_(TOKEN|PROVISION_KEY)=/' \
+  awk '!/^CY_SMTP_(USER|PASS|RECIPIENT)=/ && !/^CYTECH_AI_(TOKEN|PROVISION_KEY)=/ && !/^CYTECH_CF_REQUESTED_ID=/' \
     /tmp/.cytech_secrets.strip > /tmp/.cytech_secrets.new \
     && cat /tmp/.cytech_secrets.new > /config/.cytech_secrets
   rm -f /tmp/.cytech_secrets.strip /tmp/.cytech_secrets.new
   chmod 600 /config/.cytech_secrets
-  echo "Master alert-email credentials/recipient and AI token/key stripped from .cytech_secrets."
+  echo "Master alert-email credentials/recipient, AI token/key and CF requested-id override stripped from .cytech_secrets."
 fi
 # The AI Assistant enrollment is per-unit. A master that ever ran the
 # zero-touch install holds a live token -- cached in .cytech_secrets (stripped
@@ -223,6 +234,57 @@ sleep 8
 docker run --rm --entrypoint sh -v /mnt/data/supervisor/apps/data/a0d7b954_tailscale:/tsdata \
   "$(docker inspect homeassistant --format '{{.Config.Image}}')" \
   -c "rm -f /tsdata/tailscaled.state && rm -rf /tsdata/state && echo 'Tailscale state cleared'"
+
+# 7b. Clear Cloudflare Tunnel state so no clone inherits this unit's tunnel
+# token, config or installation id. Stop the add-on, blank tunnel_token while
+# preserving any other options, and verify it took; if clearing cannot be
+# verified, uninstall the add-on from the golden image. Boot/watchdog are
+# turned off on the surviving install so clones do not auto-start it before
+# their own provisioning pass configures a fresh token.
+echo "Clearing Cloudflare Tunnel state for fresh unit identity..."
+CF_SLUGS=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/addons \
+  | jq -r '.data.addons[]? | select(.slug | endswith("_cloudflared")) | .slug')
+for CF_SLUG in $CF_SLUGS; do
+  [ -n "$CF_SLUG" ] || continue
+  echo "Stopping Cloudflare add-on ${CF_SLUG}..."
+  curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+       "http://supervisor/addons/${CF_SLUG}/stop" >/dev/null
+  sleep 5
+  CF_OPTS_TMP="/tmp/cf_reset_opts.$$.json"
+  if curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+       "http://supervisor/addons/${CF_SLUG}/info" \
+       | jq '{options: ((.data.options // {}) | .tunnel_token = "")}' > "$CF_OPTS_TMP" && \
+     [ -s "$CF_OPTS_TMP" ]; then
+    curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+         -H "Content-Type: application/json" -d @"$CF_OPTS_TMP" \
+         "http://supervisor/addons/${CF_SLUG}/options" >/dev/null
+    CF_INFO=$(curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+      "http://supervisor/addons/${CF_SLUG}/info")
+    if [ -n "$CF_INFO" ] && printf '%s' "$CF_INFO" | \
+       jq -e '(.data.options | type) == "object" and ((.data.options.tunnel_token // "") == "")' \
+         >/dev/null 2>&1; then
+      curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+           -H "Content-Type: application/json" \
+           -d '{"boot": "manual", "watchdog": false}' \
+           "http://supervisor/addons/${CF_SLUG}/options" >/dev/null
+    else
+      echo "Tunnel token could not be verified cleared; uninstalling ${CF_SLUG} from the golden image..."
+      curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+           "http://supervisor/addons/${CF_SLUG}/uninstall" >/dev/null
+    fi
+  else
+    echo "Could not read ${CF_SLUG} options; uninstalling it..."
+    curl -s -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+         "http://supervisor/addons/${CF_SLUG}/uninstall" >/dev/null
+  fi
+  rm -f "$CF_OPTS_TMP"
+  if [ -d "/mnt/data/supervisor/apps/data/${CF_SLUG}" ]; then
+    docker run --rm --entrypoint sh -v "/mnt/data/supervisor/apps/data/${CF_SLUG}:/cfdata" \
+      "$(docker inspect homeassistant --format '{{.Config.Image}}')" \
+      -c "rm -rf /cfdata/* /cfdata/.[!.]* /cfdata/..?* 2>/dev/null; echo 'Cloudflare add-on data cleared'" || true
+  fi
+done
+rm -f /config/.cytech_cf_instance /config/.cytech_cf_hostname /config/.cytech_cf_token_hash /config/.remote_access_url
 
 # Remove the scratch images the old versions of this script (and old
 # first_boot.sh) used to pull -- a captured golden image must not ship them,

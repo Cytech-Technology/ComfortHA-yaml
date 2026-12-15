@@ -547,6 +547,16 @@ command_line:
       command: "cat /config/device_id.txt 2>/dev/null | tr -d '\n'"
       scan_interval: 600
   - sensor:
+      # Provider-independent canonical remote-access URL (https://<fqdn>),
+      # written by first_boot.sh / cytech_cloudflare.py for both Tailscale and
+      # Cloudflare units. The welcome dashboard reads this first and falls
+      # back to the legacy Tailscale hostname when the file is absent (older
+      # units before their next maintenance pass).
+      name: "Cytech Remote URL"
+      unique_id: cytech_remote_url_sensor
+      command: "cat /config/.remote_access_url 2>/dev/null | tr -d '\r\n'"
+      scan_interval: 30
+  - sensor:
       # v37: last owner-email registration result. State is the write
       # timestamp (so the sensor reliably updates); the human text lives in
       # the "message" attribute, same shape as the other result sensors.

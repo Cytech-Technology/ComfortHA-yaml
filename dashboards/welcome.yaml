@@ -4,45 +4,38 @@ views:
   - type: grid
     cards:
     - type: markdown
-      content: '# Remote Access — Cytech Smart Home
+      content: |-
+        # Remote Access — Cytech Smart Home
 
+        {% set remote = (states('sensor.cytech_remote_url') or '') | string | trim %}
+        {% set id_a = (states('sensor.cytech_device_id') or '') | string | trim %}
+        {% set id_b = (states('sensor.device_id') or '') | string | trim %}
+        {% set dev_id = id_a if id_a not in ['', 'unknown', 'unavailable'] else (id_b if id_b not in ['', 'unknown', 'unavailable'] else '') %}
+        {% set url = remote if remote.startswith('https://') else ('https://' ~ dev_id ~ '.tailad4a00.ts.net' if dev_id and 'Initializing' not in dev_id else '') %}
 
-        {% set dev_id = states(''sensor.device_id'') %}
-
-        {% if dev_id and ''Initializing'' not in dev_id %}
+        {% if url %}
 
         Your permanent remote access link:
 
-
-        > ### [https://{{ dev_id }}.tailad4a00.ts.net](https://{{ dev_id }}.tailad4a00.ts.net)
-
+        > ### [{{ url }}]({{ url }})
 
         ---
-
 
         **🌐 Browser Access**
 
-
         Scan with your phone camera to open in a browser:
 
-
-        ![Remote Access QR](/local/remote_access_qr.png?v={{ dev_id }})
-
+        ![Remote Access QR](/local/remote_access_qr.png?v={{ url | replace('https://', '') }})
 
         ---
 
-
         **📱 Home Assistant Companion App**
-
 
         **On home Wi-Fi:** Open the app → tap + → it finds this system automatically.
 
-
         **Away from home:** Open the app → Add Server → Manually Add Server → type:
 
-
-        `https://{{ dev_id }}.tailad4a00.ts.net`
-
+        `{{ url }}`
 
         {% else %}
 
@@ -50,5 +43,4 @@ views:
 
         {% endif %}
 
-
-        *Do not share this link outside your household.*'
+        *Do not share this link outside your household.*
