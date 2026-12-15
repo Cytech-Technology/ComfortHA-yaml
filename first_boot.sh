@@ -128,6 +128,34 @@ apply_usb_host_mode_fix() {
   echo "USB host-mode overlay ensured (active on next reboot)."
 }
 
+# Caps the CM4Pi onboard Ethernet at 100 Mbps. The CM4Pi Rev A RJ45 magjack
+# only routes two pairs (TRD0/TRD1) to the CM4's gigabit BCM54213PE PHY, but
+# autonegotiation still advertises 1000BASE-T, which needs four pairs. The
+# link then comes up only when the switch/router happens to fall back to
+# 100BASE-TX; switches without that fallback show no link at all (D-Link in
+# the field, Cisco on the Pi forum). The Raspberry Pi firmware maps
+# dtparam=eth_max_speed=100 to max-speed = <100> on the PHY node, and the
+# kernel removes the gigabit modes from the PHY's supported and advertised
+# modes while keeping autonegotiation on (unlike forcing speed/duplex, which
+# risks a duplex mismatch). Verified on ems 2026-12-15: live DT max-speed=100,
+# PHY supported/advertising 10/100 only, link up 100Mbps/Full.
+# Idempotent: skips if the line is already present.
+apply_eth_100m_fix() {
+  ssh -i /config/.ssh/id_rsa -o StrictHostKeyChecking=no -o ConnectTimeout=10 root@a0d7b954-ssh \
+    "docker run --rm --entrypoint sh -v /mnt/boot:/mnt/boot \
+      \$(docker inspect homeassistant --format '{{.Config.Image}}') \
+      -c '
+      if grep -q \"^dtparam=eth_max_speed=100\" /mnt/boot/config.txt; then
+        exit 0
+      fi
+      [ -f /mnt/boot/config.txt.pre100m.bak ] || cp /mnt/boot/config.txt /mnt/boot/config.txt.pre100m.bak
+      echo \"\" >> /mnt/boot/config.txt
+      echo \"# Cytech: limit CM4Pi 2-pair Ethernet to 100 Mbps\" >> /mnt/boot/config.txt
+      echo \"dtparam=eth_max_speed=100\" >> /mnt/boot/config.txt
+    '" 2>/dev/null
+  echo "Ethernet 100 Mbps limit ensured (active on next reboot)."
+}
+
 # v31: every host-level fix above used to run in busybox/alpine scratch images
 # pulled on each boot. Home Assistant Supervisor flags any docker image outside
 # the ecosystem as "Unsupported software" at every full power-on (auto-clears
@@ -2965,6 +2993,7 @@ if [ -f /config/.zero_touch_completed ]; then
     wait_for_ssh_addon
     apply_discard_fix
     apply_usb_host_mode_fix
+    apply_eth_100m_fix
     check_and_apply_updates
     ensure_reset_watcher
     ensure_config_integrity_watcher
@@ -3119,6 +3148,7 @@ wait_for_ssh_addon
 # Apply DISCARD fix now that SSH addon is running
 apply_discard_fix
 apply_usb_host_mode_fix
+apply_eth_100m_fix
 
 # 8. Tailscale — dev mode / an already-registered identity reuses state; only
 # a genuinely fresh device (no existing registration) wipes and re-registers.
